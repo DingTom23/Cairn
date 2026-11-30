@@ -33,6 +33,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-id", help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True)
 
+    web = commands.add_parser("web", help="启动本地 WebUI（仅监听 127.0.0.1）")
+    web.add_argument("--port", type=int, default=8765, help="监听端口；0 由系统分配空闲端口")
+
+    repair = commands.add_parser("repair", help="本地维护命令")
+    repairs = repair.add_subparsers(dest="repair_command", required=True)
+    repair_refs = repairs.add_parser("refs", help="预览或修复历史修订的 refs")
+    repair_refs.add_argument("revision", type=nonempty, metavar="ISSUE@版本")
+    repair_refs.add_argument("--add", type=nonempty, action="append", default=[], help="补录指定 ISSUE@版本，可重复")
+    repair_refs.add_argument("--remove", type=nonempty, action="append", default=[], help="移除指定引用，可重复")
+    repair_refs.add_argument("--apply", action="store_true", help="追加修复记录")
+    repair_refs.add_argument("--expect-sha256", type=nonempty, help="预览输出的当前 SHA-256")
+    repair_refs.add_argument("--reason", type=nonempty, help="写入修复记录的原因")
+    repair_refs.add_argument("--force", action="store_true", help="为已经被快照覆盖的记录追加修复，历史快照仍可核验")
+
     read = commands.add_parser("brief", help="读工作队列或单个 Issue")
     read.add_argument("issue", nargs="?")
     read.add_argument("--since", type=nonempty, help="比较指定快照，默认比较最近一次")
@@ -50,7 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--limit", type=positive, default=None, help="可选上限，默认不截断全量输出")
 
     search = commands.add_parser("find", help="检索记录、Notes、引用和有效标签")
-    search.add_argument("query", type=nonempty)
+    search_mode = search.add_mutually_exclusive_group(required=True)
+    search_mode.add_argument("query", nargs="?", type=nonempty)
+    search_mode.add_argument("--downstream", type=nonempty, metavar="ISSUE@版本", help="在本项目按 refs 反查直接和间接引用")
     search.add_argument("--issue")
     search.add_argument("--source", type=nonempty, help="只读搜索已登记的外部 Markdown 笔记")
     search.add_argument("--pin", action="store_true", help="让外部命中包含可传给 --evidence 的文件 SHA-256")
@@ -83,7 +99,8 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--decision", type=nonempty, help="下一项检查的什么结果会改变什么决定")
     write.add_argument("--mapping", type=nonempty, help="实际使用的对象对应和适用边界")
     write.add_argument("--evidence", type=nonempty, action="append", default=[], help="原始文件、提交或样本定位器，可重复")
-    write.add_argument("--ref", type=nonempty, action="append", default=[], help="本 Issue 的上游记录引用，可重复")
+    write.add_argument("--ref", type=nonempty, action="append", default=[], help="本项目的上游 ISSUE@版本，可跨 Issue、可重复")
+    write.add_argument("--recheck-of", type=nonempty, help="将 closed 工单重开时，指定待复查的 ISSUE@版本")
 
     # Cross-issue relations
     write.add_argument("--duplicate-of", "--duplicate", dest="duplicate_of", type=nonempty, help="标记此 Issue 与指定 Issue 重复")
@@ -97,6 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Independent verification
     write.add_argument("--verify", choices=VERIFICATION_VERDICTS, help="记录独立验收结论")
+    write.add_argument("--reviewed-ref", type=nonempty, help="配合 --verify，指定实际审过的 ISSUE@版本")
     write.add_argument("--checked", type=nonempty, action="append", default=[], help="独立抽查过的锚点或样本，可重复")
     write.add_argument("--unchecked", type=nonempty, help="尚未验证的残余范围或驳回理由")
 
@@ -116,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     operation.add_argument("--tag", type=nonempty)
     operation.add_argument("--undo", type=nonempty, help="按操作引用撤回一次打标")
     write.add_argument("--on", type=nonempty, help="标签目标，默认 Issue 本身，或指定 ISSUE@版本")
-    write.add_argument("--chain", action="store_true", help="从 --on 指定的记录沿 --ref 向上游打标")
+    write.add_argument("--chain", action="store_true", help="从 --on 指定的记录在同一 Issue 内沿 --ref 向上游打标")
     write.add_argument("--reason", type=nonempty, help="撤回理由")
     return parser
 
@@ -126,6 +144,16 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     args.root = args.root.resolve()
     try:
+        if args.command == "web":
+            from cairn.web import serve
+            if not 0 <= args.port <= 65535:
+                raise CairnError("--port 需要在 0 到 65535 之间。")
+            serve(args.root, args.port)
+            return 0
+        if args.command == "repair":
+            from cairn.repairs import repair_refs
+            repair_refs(args)
+            return 0
         if args.command == "pin":
             print(pin_excerpt(args.root, args.source, args.path, args.lines))
             return 0

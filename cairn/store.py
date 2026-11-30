@@ -1,5 +1,6 @@
 """Disk storage, atomic record publication, deduplication, and relation queries."""
 
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 import errno
@@ -11,7 +12,7 @@ import re
 from tempfile import NamedTemporaryFile
 
 from cairn.errors import JournalError
-from cairn.models import Entry, ISSUE_ID, PREFIX_RE, effective_relations, latest_field
+from cairn.models import Entry, ISSUE_ID, PREFIX_RE, RECORD_REF, effective_relations, latest_field
 
 _NORM_RE = re.compile(r"[\s\-_/:：，,。.;；()（）\[\]【】]+")
 
@@ -90,8 +91,11 @@ def _publish_file(root: Path, path: Path, payload: bytes) -> None:
         pending.unlink(missing_ok=True)
 
 
-def _format_entry_bytes(data: dict, note: str) -> bytes:
+def _format_entry_bytes(data: dict, note: str, ref: str) -> bytes:
     payload_data = {**data, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    verification = data.get("verification")
+    if verification and "reviewed_ref" in verification and verification["reviewed_ref"] is None:
+        payload_data["verification"] = {**verification, "reviewed_ref": ref}
     header = json.dumps(payload_data, ensure_ascii=False, indent=2)
     return f"---\n{header}\n---\n{note}".encode("utf-8")
 
@@ -100,7 +104,7 @@ def append_entry(root: Path, issue: str, entries: list[Entry], data: dict, note:
     version = len(entries) + 1
     ref = f"{issue}@{version}"
     path = root / "research" / issue / f"{version:06}.md"
-    payload = _format_entry_bytes(data, note)
+    payload = _format_entry_bytes(data, note, ref)
     try:
         _publish_file(root, path, payload)
     except FileExistsError as error:
@@ -120,20 +124,30 @@ def create_auto_entry(
 ) -> tuple[str, str]:
     """Atomically allocate the next available `<prefix>-NN` ID and publish `000001.md`."""
     number = next_issue_number(root, prefix)
-    payload = _format_entry_bytes(data, note)
     for offset in range(max_retries):
         issue = f"{prefix}-{number + offset:02}"
+        ref = f"{issue}@1"
         path = root / "research" / issue / "000001.md"
         if (root / "research" / issue).exists():
             continue
         try:
-            _publish_file(root, path, payload)
+            _publish_file(root, path, _format_entry_bytes(data, note, ref))
         except FileExistsError:
             continue
-        ref = f"{issue}@1"
         print(f"{display_ref(project_id, ref)}  {path.relative_to(root).as_posix()}")
         return issue, ref
     raise JournalError(f"前缀 {prefix} 自动取号重试 {max_retries} 次仍冲突，请稍后重试。")
+
+
+def set_archived(root: Path, issue: str, expect: str, archived: bool) -> str:
+    entries = read_issue(root, issue)
+    if not entries:
+        raise JournalError(f"找不到 Issue {issue}。")
+    if entries[-1].ref != expect:
+        raise JournalError(f"版本冲突：期望 {expect}，当前 {entries[-1].ref}。请刷新后重试。")
+    if latest_field(entries, "archived", False) == archived:
+        return entries[-1].ref
+    return append_entry(root, issue, entries, {"kind": "note", "archived": archived})
 
 
 def snapshot_refs(entries: list[Entry]) -> dict[str, str]:
@@ -151,15 +165,80 @@ def snapshot_index(entries: list[Entry], name: str) -> int:
 
 def entry_by_ref(entries: list[Entry], ref: str) -> Entry:
     for entry in entries:
-        if entry.ref == ref and entry.kind == "note":
+        if entry.ref == ref and entry.is_reference_record:
             return entry
     raise JournalError(f"找不到本 Issue 的记录 {ref!r}。")
+
+
+def reference_issue(ref: str) -> str:
+    match = RECORD_REF.fullmatch(ref)
+    if not match:
+        raise JournalError(f"{ref!r} 需要记录引用 ISSUE@版本，例如 R-01@2。版本必须固定。")
+    return match[1]
+
+
+def reference_updates(entries: list[Entry], ref: str) -> list[tuple[str, str]]:
+    """Give the newest later judgment in each exact scope of a pinned record."""
+    pinned = entry_by_ref(entries, ref)
+    later = entries[entries.index(pinned) + 1:]
+    target = pinned.data.get("target")
+    updates = []
+    for field, label in (("issue_judgment", "Issue 级"), ("judgment", target or "无目标判断")):
+        if field not in pinned.data:
+            continue
+        newest = next((
+            entry for entry in reversed(later) if field in entry.data
+            and (field == "issue_judgment" or entry.data.get("target") == target)
+        ), None)
+        if newest:
+            updates.append((newest.ref, label))
+    return updates
+
+
+def effective_refs(entries) -> dict[str, list[str]]:
+    refs = {}
+    for entry in entries:
+        if entry.is_reference_record:
+            refs[entry.ref] = entry.data.get("refs", [])
+        elif "ref_repair" in entry.data:
+            repair = entry.data["ref_repair"]
+            if repair["target"] in refs:
+                refs[repair["target"]] = repair["after_refs"]
+    return refs
+
+
+def reference_edges(entries):
+    """Yield (upstream, downstream) for explicit refs between existing note revisions."""
+    entries = list(entries)
+    refs = effective_refs(entries)
+    notes = {entry.ref: entry for entry in entries if entry.is_reference_record}
+    for entry in notes.values():
+        for ref in dict.fromkeys(refs[entry.ref]):
+            if ref in notes:
+                yield notes[ref], entry
+
+
+def downstream_parents(edges, origin: str) -> dict[str, str | None]:
+    """Map descendants to their predecessor on a shortest path from origin."""
+    children = defaultdict(list)
+    for upstream, downstream in edges:
+        children[upstream.ref].append(downstream.ref)
+    parents: dict[str, str | None] = {origin: None}
+    pending = deque([origin])
+    while pending:
+        parent = pending.popleft()
+        for child in children[parent]:
+            if child not in parents:
+                parents[child] = parent
+                pending.append(child)
+    return parents
 
 
 def tag_targets(entries: list[Entry], issue: str, on: str, chain: bool) -> list[str]:
     if on == issue and not chain:
         return [issue]
     root = entry_by_ref(entries, on)
+    refs = effective_refs(entries)
     selected = {}
     stack = [root]
     while stack:
@@ -168,7 +247,10 @@ def tag_targets(entries: list[Entry], issue: str, on: str, chain: bool) -> list[
             continue
         selected[entry.ref] = entry
         if chain:
-            stack.extend(entry_by_ref(entries, ref) for ref in reversed(entry.data.get("refs", [])))
+            stack.extend(
+                entry_by_ref(entries, ref) for ref in reversed(refs[entry.ref])
+                if ref.partition("@")[0] == issue
+            )
     return list(selected)
 
 

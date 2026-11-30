@@ -49,6 +49,8 @@ python -I research.py brief --feedback
   python -I research.py record R-02 --expect R-02@2 --status open --clear-relation duplicate_of --text '关系方向反了，本单才是正主'
   ```
 - **独立验收记录**：`--verify confirmed|partial|rejected` 配合 `--checked`（或 `--evidence`）与 `--unchecked`。`partial` 必填 `--unchecked` 说明未验残余；`rejected` 须用 `--unchecked`、`--counterexample` 或正文说明驳回理由。
+- `--verify` 把审阅范围存为 `verification.reviewed_ref`。用 `--reviewed-ref R-01@2` 明确指定；当前只有一条判断时可自动绑定。没有判断时绑定最新普通记录，同次写判断与验收时绑定该次记录。历史验收缺少该字段时显示「审阅版本未登记」。
+- 将 `closed` 改回 `open` 或 `active` 时，可用 `--recheck-of R-01@2` 指向要复查的记录，并用 `--text`、`--next` 等写明原因或下一项检查。Brief 显示重开交接及下游查询命令，重开前的验收移入历史区。被新判断替代的验收也显示「待复核」。MCP 使用 `reviewed_ref` 和 `recheck_of`。
 - **轻量化价值评估**：区分假设重要性（`--hypothesis-value high|medium|low`）、预估重要性（`--expected-value high|medium|low`）、结论重要性（`--finding-value high|medium|low|negative-gold`）与信息增益（`--info-gain`）。结案或后续复用时可单独追加价值评估以动态修订结论价值。
 
 ## 搜索和固定证据
@@ -76,6 +78,25 @@ python -I research.py brief R-01 --check-evidence
 - `find --source --pin` 固定命中行，直接 `pin <文件> <行号或区间> --source <来源>` 固定指定行。将返回的完整 `@lab/notes/exports.md#L12-L14 (excerpt-sha256=...)` 用引号括起来传给 `record --evidence`。写入时核对片段摘要，并把原文复制到 Issue 记录中。行不存在、超出来源范围或 pin 后片段变化时拒绝写入。
 - `brief --check-evidence` 校验当前 Brief 展示的证据。`verified` 表示存档片段与当前原文仍一致。`verified_excerpt` 表示存档片段的摘要有效，另有 `source_anchor_changed` 或 `source_unavailable` 标明当前原文锚点的状态。末尾的「证据核验」一节汇总通过、未通过（按标记计数）和无法核验（旧格式自由文本定位器 `legacy_unchecked`）的条数。证据有问题不会让命令失败，Brief 照常退出 0；需要机器判定时加 `--strict`，有未通过项时以非零退出（`legacy_unchecked` 不算未通过）。结论仍应按证据内容复核。
 
+## 查引用这条判断的记录
+
+写新判断时，用 `record --ref R-01@2` 或 `cairn_record(ref=["R-01@2"])` 登记它实际采用的上游记录。`--ref` 可以跨同一项目内的 Issue，通过存在性校验后保存固定的 `ISSUE@版本`。引用目标须是普通记录。多项目 MCP 可传本项目限定引用，如 `alpha/R-01@2`。
+
+用 `python -I research.py find --downstream R-01@2` 或 `cairn_find(downstream="R-01@2")` 反查项目内通过 `refs` 直接或间接引用它的记录。输出包括记录号、目标和一条最短引用路径，直接引用排在间接引用之前。用 `--limit` 或 MCP 的 `limit` 控制条数。起点存在但没有下游时返回「无已登记的下游引用」，起点无效时返回错误。
+
+Brief 显示跨单引用原来的版本。如果来源工单后来在同一判断范围有更新，会额外提示较新的修订。Issue 级判断和各构建分别比较。提示供接手者核对，引用仍固定在原修订。`brief --at` 只显示快照原有的固定引用。反查只读取显式登记的 `refs`，沿上游打标的 `--chain` 仍在当前 Issue 内操作。
+
+### 维护历史引用
+
+```powershell
+python -I research.py repair refs R-02@4 --add R-01@2
+python -I research.py repair refs R-02@4 --add R-01@2 --apply --expect-sha256 '<预览的当前 SHA-256>' --reason '补录实际采信的记录'
+```
+
+`repair refs` 默认预览。可以重复传 `--add` 或 `--remove`，执行需要 `--apply`、预览中的当前哈希和修复原因。目标修订已被快照覆盖时，显式加 `--force`。入口限本地 CLI，沿用运行命令的本机账号权限。
+
+每次执行向目标 Issue 追加一条修复记录，保留源 Markdown 和已有快照。当前 Brief、下游反查和 WebUI 使用修复后的引用，历史快照使用当时的引用。修复记录保存目标、原因、前后引用、原文件 SHA-256 和前后状态 SHA-256。未修复时状态哈希等于原文件哈希，修复后由原文件哈希和当前引用列表计算。并发追加或哈希冲突时重新预览。
+
 ## 交接快照与标签
 
 ```powershell
@@ -94,6 +115,17 @@ python -I research.py record R-01 --expect R-01@5 --undo '<整链打标返回的
 
 `brief` 保持一页纸：当前判断和下一步只显示最新 1 条，反例、弯路各 3 条，对象映射 2 条，其他目标 3 条；被折叠的条数会写明，并提示用 `find <关键词> --issue <ID>` 或 `--at <快照>` 翻历史。状态说明超过 20 行时截断，并给出记录文件路径。
 
+## 本地 WebUI
+
+```powershell
+python -I research.py web
+python -I research.py --root D:/path/to/project web --port 8765
+```
+
+浏览器打开 `http://127.0.0.1:8765`。WebUI 使用同一份 `research/`，提供工单筛选、交接简报、修订历史、已固定的证据片段及 SHA‑256。引用链从左向右连接明确登记的 `refs`，跨单边用虚线表示，点节点可跳到对应工单的具体修订。「本单与近邻」显示和当前 Issue 直接相连的关系，「所选记录的下游」显示该修订在整个项目里的下游链。
+
+归档和恢复从 WebUI 的工单详情操作。归档会追加一条带版本检查的记录，把工单移出 CLI、MCP 和 WebUI 的常规列表；在 WebUI 的归档列表里可以查看历史并恢复。WebUI 固定监听本机地址，无需额外安装依赖。
+
 ## 本地 MCP
 
 `research_mcp.py` 由客户端通过 `stdio` 启动，并调用 `research.py` 执行命令。`--root` 固定 server 使用的项目目录。安装依赖时使用和客户端启动命令相同的 Python 环境。原 CLI 无需安装 MCP 依赖。
@@ -109,7 +141,7 @@ macOS 或 Linux 的虚拟环境解释器路径为 `.venv/bin/python`。
 | --- | --- | --- |
 | `cairn_list` | `{"status":"all"}` | 全量枚举已有 Issue（ID、状态、标题与徽章），默认不截断。 |
 | `cairn_brief` | `{"issue":"R-01","check_evidence":true}` | 读 Issue 或快照，省略 `issue` 读按价值排序的工作队列。`check_evidence` 只标注不报错，加 `strict` 才在证据未通过时返回错误。 |
-| `cairn_find` | `{"query":"排序规则","source":"lab","pin":true}` | 搜本地记录或已登记的只读来源。 |
+| `cairn_find` | `{"query":"排序规则","source":"lab","pin":true}` 或 `{"downstream":"R-01@2"}` | 搜本地记录或已登记的只读来源，或在本项目按 `refs` 反查下游。 |
 | `cairn_pin` | `{"source":"lab","path":"notes/exports.md","lines":"12-14"}` | 按文件与行号生成片段定位器。 |
 | `cairn_record` | `{"issue":"R-01","expect":"R-01@2","next":"比较第二批样本"}` | 创建或追加记录、快照、打标、撤回和反馈。支持 `prefix`/`force`、`duplicate_of`/`superseded_by`/`blocked_by`/`unblock`/`clear_relation`、`verify`/`checked`/`unchecked` 以及价值字段。`snapshot=true` 自动命名快照。 |
 

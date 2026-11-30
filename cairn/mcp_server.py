@@ -33,7 +33,9 @@ INSTRUCTIONS = (
     "修改标题须单独用 rename + expect。交接前用 snapshot=true（自动命名）或 snapshot='名称' 保存快照。\n"
     "4. 正文参数区分：内联 Markdown 正文用 text；note 仅接受项目目录内的相对文件路径（不要把正文传给 note）。\n"
     "5. 证据与结论纪律：judgment、counterexample、mapping 须同时提供 target 和 pinned evidence"
-    "（用 cairn_pin 或 cairn_find(source=..., pin=true) 生成）；推进下一步时强烈建议填写 decision（哪种结果会改变什么决定）与 counterexample。\n"
+    "（用 cairn_pin 或 cairn_find(source=..., pin=true) 生成）；依赖旧判断时，用 ref 登记本项目内实际引用的 ISSUE@版本，可跨 Issue。"
+    "推翻旧判断时，用 cairn_find(downstream='ISSUE@版本') 查已登记的下游。\n"
+    "推进下一步时强烈建议填写 decision（哪种结果会改变什么决定）与 counterexample。\n"
     "6. 关系、验收与价值：重复/取代/阻塞用一等关系字段（duplicate_of/superseded_by/blocked_by/unblock）；"
     "误标或失效的关系用 clear_relation 清除（重开被标重复/取代的 Issue 时须在同一次提交清除）；"
     "独立复核用 verify（confirmed/partial/rejected）配合 checked/unchecked；"
@@ -143,13 +145,14 @@ def create_server(root: Path, projects=None):
             if command in ("brief", "record"):
                 positional = local_ref(project, positional)
             if command == "find":
-                options["issue"] = local_ref(project, options["issue"])
+                for key in ("issue", "downstream"):
+                    options[key] = local_ref(project, options[key])
             if command == "record":
                 creating = options.get("create") or options.get("feedback_for")
                 if projects is not None and not creating and not options["expect"]:
                     raise ValueError("多项目写回需要 expect=project/ISSUE@版本。")
                 options["expect"] = local_ref(project, options["expect"], qualified=projects is not None)
-                for key in ("on", "undo", "feedback_for", "duplicate_of", "superseded_by"):
+                for key in ("on", "undo", "feedback_for", "duplicate_of", "superseded_by", "reviewed_ref", "recheck_of"):
                     options[key] = local_ref(project, options[key])
                 for list_key in ("ref", "blocked_by", "unblock"):
                     if options[list_key] is not None:
@@ -239,8 +242,9 @@ def create_server(root: Path, projects=None):
 
     @server.tool(annotations=read_only)
     async def cairn_find(
-        query: str,
+        query: str | None = None,
         *,
+        downstream: str | None = None,
         project: str | None = None,
         issue: str | None = None,
         source: str | None = None,
@@ -248,9 +252,12 @@ def create_server(root: Path, projects=None):
         target: str | None = None,
         limit: int = 20,
     ) -> ToolResult:
-        """Search records or registered Markdown sources. With source, pin emits locators for frozen excerpts."""
+        """Use query for text search or downstream=ISSUE@revision to trace explicit refs within one project.
+
+        With downstream, use only project and limit. With source, pin emits locators for frozen excerpts.
+        """
         return await invoke("find", {
-            "issue": issue, "source": source, "pin": pin, "target": target, "limit": limit,
+            "downstream": downstream, "issue": issue, "source": source, "pin": pin, "target": target, "limit": limit,
         }, query, project)
 
     @server.tool(annotations=read_only)
@@ -284,12 +291,14 @@ def create_server(root: Path, projects=None):
         mapping: str | None = None,
         evidence: list[str] | None = None,
         ref: list[str] | None = None,
+        recheck_of: str | None = None,
         duplicate_of: str | None = None,
         superseded_by: str | None = None,
         blocked_by: list[str] | None = None,
         unblock: list[str] | None = None,
         clear_relation: list[CLEARABLE_RELATION] | None = None,
         verify: VERIFY_VERDICT | None = None,
+        reviewed_ref: str | None = None,
         checked: list[str] | None = None,
         unchecked: str | None = None,
         hypothesis_value: VALUE_LEVEL | None = None,
@@ -308,7 +317,9 @@ def create_server(root: Path, projects=None):
         Create with create=true and title (omit issue to auto-allocate R-* or <prefix>-*, or pass feedback_for for F-*).
         ALL modifications to existing Issues require expect=ISSUE@revision (or project/ISSUE@revision).
         text is inline Markdown; note is strictly a project-relative file path.
+        ref pins existing ISSUE@revision records in the same project and can cross Issues.
         snapshot=true saves a snapshot with an automatic name; clear_relation removes a stale relation.
+        On reopening a closed Issue, recheck_of identifies the revision to revisit. With verify, reviewed_ref identifies the review scope.
         """
         return await invoke("record", {
             "create": create, "prefix": prefix, "force": force,
@@ -316,10 +327,10 @@ def create_server(root: Path, projects=None):
             "expect": expect, "feedback_for": feedback_for, "target": target, "focus": focus,
             "issue_judgment": issue_judgment, "judgment": judgment, "counterexample": counterexample,
             "attempt": attempt, "next": next, "decision": decision, "mapping": mapping,
-            "evidence": evidence, "ref": ref,
+            "evidence": evidence, "ref": ref, "recheck_of": recheck_of,
             "duplicate_of": duplicate_of, "superseded_by": superseded_by,
             "blocked_by": blocked_by, "unblock": unblock, "clear_relation": clear_relation,
-            "verify": verify, "checked": checked, "unchecked": unchecked,
+            "verify": verify, "reviewed_ref": reviewed_ref, "checked": checked, "unchecked": unchecked,
             "hypothesis_value": hypothesis_value, "expected_value": expected_value,
             "finding_value": finding_value, "info_gain": info_gain,
             "snapshot": snapshot, "tag": tag, "undo": undo, "on": on, "chain": chain, "reason": reason,

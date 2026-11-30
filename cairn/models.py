@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 ISSUE_ID = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
+RECORD_REF = re.compile(rf"({ISSUE_ID.pattern})@([1-9][0-9]*)")
 PREFIX_RE = re.compile(r"[A-Z][A-Z0-9]*")
 
 STATUSES = ("open", "active", "paused", "closed")
@@ -26,6 +27,10 @@ class Entry:
     @property
     def kind(self) -> str:
         return self.data["kind"]
+
+    @property
+    def is_reference_record(self) -> bool:
+        return self.kind == "note" and "ref_repair" not in self.data
 
 
 def current_target(entries: list[Entry]) -> str | None:
@@ -64,6 +69,50 @@ def latest_verification(entries: list[Entry]) -> Entry | None:
         (entry for entry in reversed(entries) if entry.kind == "note" and "verification" in entry.data),
         None,
     )
+
+
+def current_judgments(entries: list[Entry], target: str | None) -> list[Entry]:
+    judgments = []
+    for field in ("issue_judgment", "judgment"):
+        entry = next((
+            entry for entry in reversed(entries) if field in entry.data
+            and (field == "issue_judgment" or entry.data.get("target") in (None, target))
+        ), None)
+        if entry and entry not in judgments:
+            judgments.append(entry)
+    return judgments
+
+
+def latest_reopen(entries: list[Entry]) -> Entry | None:
+    status = "open"
+    reopen = None
+    for entry in entries:
+        if "status" in entry.data:
+            next_status = entry.data["status"]
+            if status == "closed" and next_status in ("open", "active"):
+                reopen = entry
+            status = next_status
+    return reopen
+
+
+def verification_pending(entries: list[Entry], verification: Entry | None, reopen: Entry | None) -> bool:
+    if reopen and verification and entries.index(verification) < entries.index(reopen):
+        return True
+    if verification is None:
+        return bool(reopen and (reopen.data.get("recheck_of") or current_judgments(entries, current_target(entries))))
+    reviewed = verification.data["verification"].get("reviewed_ref")
+    judgments = current_judgments(entries, current_target(entries))
+    if not reviewed:
+        return any(entries.index(entry) > entries.index(verification) for entry in judgments)
+    if any(entry.ref == reviewed for entry in judgments):
+        return False
+    reviewed_entry = next((entry for entry in entries if entry.ref == reviewed), None)
+    return bool(judgments or reviewed_entry is None or {"judgment", "issue_judgment"} & reviewed_entry.data.keys())
+
+
+def recheck_origin(entries: list[Entry], reopen: Entry) -> str | None:
+    previous = latest_verification(entries[:entries.index(reopen)])
+    return reopen.data.get("recheck_of") or (previous.data["verification"].get("reviewed_ref") if previous else None)
 
 
 def effective_relations(entries: list[Entry]) -> dict:

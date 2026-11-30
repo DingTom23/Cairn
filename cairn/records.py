@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from cairn.errors import JournalError
-from cairn.models import PREFIX_RE, Entry, current_target, effective_relations
+from cairn.models import PREFIX_RE, Entry, current_judgments, current_target, effective_relations, latest_field
 from cairn.sources import capture_excerpts
 from cairn.store import (
     append_entry,
@@ -12,8 +12,8 @@ from cairn.store import (
     display_ref,
     entry_by_ref,
     find_similar_issues,
-    latest_field,
     read_issue,
+    reference_issue,
     snapshot_refs,
     tag_targets,
 )
@@ -109,12 +109,13 @@ def _build_value_payload(args) -> dict[str, str]:
     return value
 
 
-def _build_verification_payload(args, note_text: str) -> dict | None:
+def _build_verification_payload(args, note_text: str, entries: list[Entry]) -> dict | None:
     verify = getattr(args, "verify", None)
     checked = _unique_preserve(getattr(args, "checked", []) or [])
     unchecked = getattr(args, "unchecked", None)
-    if (checked or unchecked) and not verify:
-        raise JournalError("--checked 和 --unchecked 需要与 --verify 一起使用。")
+    reviewed_ref = args.reviewed_ref
+    if (checked or unchecked or reviewed_ref) and not verify:
+        raise JournalError("--checked、--unchecked 和 --reviewed-ref 需要与 --verify 一起使用。")
     if not verify:
         return None
     if not (checked or args.evidence):
@@ -123,7 +124,15 @@ def _build_verification_payload(args, note_text: str) -> dict | None:
         raise JournalError("--verify partial 必须用 --unchecked 写明尚未验证的残余范围。")
     if verify == "rejected" and not (unchecked or args.counterexample or note_text.strip()):
         raise JournalError("--verify rejected 需要用 --unchecked、--counterexample 或正文说明驳回原因。")
-    payload: dict = {"verdict": verify}
+    if reviewed_ref:
+        entry_by_ref(entries, reviewed_ref)
+    elif entries and not (args.judgment or args.issue_judgment):
+        judgments = current_judgments(entries, args.target or current_target(entries))
+        if len(judgments) > 1:
+            raise JournalError("当前有多条判断，请用 --reviewed-ref 指明实际审过的记录。")
+        reviewed = judgments[0] if judgments else next(entry for entry in reversed(entries) if entry.is_reference_record)
+        reviewed_ref = reviewed.ref
+    payload: dict = {"verdict": verify, "reviewed_ref": reviewed_ref}
     if checked:
         payload["checked"] = checked
     if unchecked:
@@ -167,6 +176,8 @@ def record(args) -> None:
             raise JournalError(
                 f"版本冲突：期望 {display_ref(project_id, args.expect)}，当前 {actual}。重新读 brief 后再提交。"
             )
+        if latest_field(entries, "archived", False):
+            raise JournalError(f"{args.issue} 已归档，请在 WebUI 恢复后再写入。")
 
     if creating and not args.title:
         raise JournalError("新建需要 --title。")
@@ -193,7 +204,7 @@ def record(args) -> None:
 
     fields = (
         "title", "target", "focus", "issue_judgment", "judgment", "counterexample",
-        "attempt", "next", "decision", "mapping", "status", "feedback_for",
+        "attempt", "next", "decision", "mapping", "status", "feedback_for", "recheck_of",
     )
     note_fields = {key: getattr(args, key) for key in fields if getattr(args, key)}
     if len(args.attempt) == 1:
@@ -206,7 +217,7 @@ def record(args) -> None:
     clear_relation = _unique_preserve(getattr(args, "clear_relation", []) or [])
     has_relation_args = bool(duplicate_of or superseded_by or blocked_by or unblock or clear_relation)
     has_verify_args = bool(
-        getattr(args, "verify", None) or getattr(args, "checked", None) or getattr(args, "unchecked", None)
+        args.verify or args.checked or args.unchecked or args.reviewed_ref
     )
     value_payload = _build_value_payload(args)
 
@@ -292,11 +303,24 @@ def record(args) -> None:
     for dep in unblock:
         _validate_relation_target(args.root, args.issue, dep, "--unblock")
 
+    referenced = {args.issue: entries}
     for ref in args.ref:
-        entry_by_ref(entries, ref)
+        issue = reference_issue(ref)
+        if issue not in referenced:
+            referenced[issue] = read_issue(args.root, issue)
+        if issue == args.issue:
+            entry_by_ref(entries, ref)
+        elif not any(entry.ref == ref and entry.is_reference_record for entry in referenced[issue]):
+            raise JournalError(f"找不到引用的普通记录 {ref!r}。")
 
     note = read_note_file(args.note) if args.note is not None else args.text or ""
-    verification_payload = _build_verification_payload(args, note)
+    if args.recheck_of:
+        if latest_field(entries, "status") != "closed" or args.status not in ("open", "active"):
+            raise JournalError("--recheck-of 用于将 closed 工单重开为 open 或 active。")
+        entry_by_ref(entries, args.recheck_of)
+        if not (note.strip() or args.next or args.counterexample or args.issue_judgment):
+            raise JournalError("--recheck-of 需要正文、下一步、反例或 Issue 级判断说明重开原因。")
+    verification_payload = _build_verification_payload(args, note, entries)
 
     is_feedback_create = bool(args.feedback_for) or (args.issue is not None and args.issue.startswith("F-") and not entries)
     if is_feedback_create and not note.strip():

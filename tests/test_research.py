@@ -85,6 +85,143 @@ class ResearchCLI(unittest.TestCase):
             "record", "R-01", "--expect", "R-01@2", "--attempt", "引用不存在", "--ref", "R-01@90", code=1,
         ))
 
+    def test_downstream_traces_explicit_refs_and_reports_shortest_path(self):
+        self.run_cli("record", "R-01", "--expect", "R-01@1", "--text", "整理原始判断", "--ref", "R-01@1")
+        self.run_cli("record", "R-01", "--expect", "R-01@2", "--target", "3.4.0 build-b",
+                     "--judgment", "导入器要求有序", "--evidence", "new.bin#order", "--ref", "R-01@2")
+        self.run_cli("record", "R-01", "--expect", "R-01@3", "--text", "仅提到 R-01@1 与 R-01@10")
+        self.run_cli("record", "R-01", "--expect", "R-01@4", "--text", "两条引用路径",
+                     "--ref", "R-01@3", "--ref", "R-01@1")
+        self.run_cli("record", "R-01", "--expect", "R-01@5", "--snapshot", "before-recheck")
+
+        hits = self.run_cli("find", "--downstream", "R-01@1")
+        self.assertIn("直接引用 · R-01@1 → R-01@2", hits)
+        self.assertIn("直接引用 · R-01@1 → R-01@5", hits)
+        self.assertIn("间接引用 · R-01@1 → R-01@2 → R-01@3", hits)
+        self.assertIn("R-01@3 [其他目标 3.4.0 build-b] research/R-01/000003.md", hits)
+        self.assertIn("判断 · 导入器要求有序", hits)
+        self.assertEqual(hits.count("R-01@5 ["), 1)
+        for omitted in ("R-01@4", "R-01@6"):
+            self.assertNotIn(omitted, hits)
+
+        limited = self.run_cli("find", "--downstream", "R-01@1", "--limit", "2")
+        self.assertIn("还有下游引用", limited)
+        self.assertNotIn("R-01@3", limited)
+        self.assertIn("无已登记的下游引用", self.run_cli("find", "--downstream", "R-01@4"))
+        self.assertIn("找不到本 Issue", self.run_cli("find", "--downstream", "R-01@10", code=1))
+        self.assertIn("找不到本 Issue", self.run_cli("find", "--downstream", "R-01@6", code=1))
+        self.assertIn("需要记录引用", self.run_cli("find", "--downstream", "R-01", code=1))
+        self.assertIn("不能与", self.run_cli("find", "--downstream", "R-01@1", "--source", "lab", code=1))
+        self.run_cli("find", "关键词", "--downstream", "R-01@1", code=2)
+        self.assertIn("R-01@4", self.run_cli("find", "仅提到", "--issue", "R-01"))
+        self.assertEqual(len(list((self.root / "research" / "R-01").glob("*.md"))), 6)
+
+    def test_cross_issue_reference_paths_and_scoped_update_hints(self):
+        self.run_cli("record", "R-02", "--create", "--title", "批量导入规格",
+                     "--text", "采用旧版排序前提", "--ref", "R-01@1")
+        self.run_cli("record", "R-03", "--create", "--title", "导入规格评审",
+                     "--next", "抽查规格", "--ref", "R-02@1")
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--snapshot", "pinned")
+        self.run_cli("record", "R-01", "--expect", "R-01@1", "--target", "3.4.0 build-b",
+                     "--judgment", "另一构建结论", "--evidence", "other.bin#order")
+        self.assertNotIn("同范围判断有更新", self.run_cli("brief", "R-02"))
+
+        self.run_cli("record", "R-01", "--expect", "R-01@2", "--target", "3.3.0 build-a",
+                     "--judgment", "重复 ID 需要额外检查", "--evidence", "new.bin#order")
+        self.run_cli("record", "R-01", "--expect", "R-01@3", "--snapshot", "later")
+        brief = self.run_cli("brief", "R-02")
+        self.assertIn("引用 `R-01@1`", brief)
+        self.assertIn("同范围判断有更新：`R-01@1` → `R-01@3` [3.3.0 build-a]", brief)
+        historical = self.run_cli("brief", "R-02", "--at", "pinned")
+        self.assertIn("引用 `R-01@1`", historical)
+        self.assertNotIn("同范围判断有更新", historical)
+
+        downstream = self.run_cli("find", "--downstream", "R-01@1")
+        self.assertIn("直接引用 · R-01@1 → R-02@1", downstream)
+        self.assertIn("间接引用 · R-01@1 → R-02@1 → R-03@1", downstream)
+        self.assertIn("无已登记的下游引用", self.run_cli("find", "--downstream", "R-01@3"))
+        tag = self.run_cli("record", "R-02", "--expect", "R-02@2", "--tag", "recheck", "--on", "R-02@1", "--chain")
+        self.assertIn("已打标：R-02@1", tag)
+        self.assertNotIn("R-01@", tag)
+
+        for ref, expected in (("R-01@4", "找不到引用的普通记录"),
+                              ("R-99@1", "找不到引用的普通记录"), ("R-01@latest", "版本必须固定")):
+            with self.subTest(ref=ref):
+                self.assertIn(expected, self.run_cli("record", "R-03", "--expect", "R-03@1", "--ref", ref, code=1))
+
+    def test_repair_refs_force_preserves_locked_revision_and_snapshot(self):
+        self.run_cli("record", "R-02", "--create", "--title", "待补引用的判断", "--next", "抽查采信的规则")
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--snapshot", "before")
+        directory = self.root / "research" / "R-02"
+        revision = directory / "000001.md"
+        raw = revision.read_bytes()
+        snapshot = (directory / "000002.md").read_bytes()
+        history = self.run_cli("brief", "R-02", "--at", "before")
+        original_hash = sha256(raw).hexdigest()
+        repair = ("repair", "refs", "R-02@1", "--add", "R-01@1")
+
+        preview = self.run_cli(*repair)
+        self.assertIn('[] → ["R-01@1"]', preview)
+        self.assertIn("当前 SHA-256：" + original_hash, preview)
+        self.assertIn("覆盖快照：before", preview)
+        self.assertCountEqual([file.name for file in directory.iterdir()], ["000001.md", "000002.md"])
+        self.assertFalse((directory.parent / ".refs-repair.lock").exists())
+        apply = ("--apply", "--expect-sha256", original_hash, "--reason", "补录采信关系")
+        self.assertIn("锁定", self.run_cli(*repair, *apply, code=1))
+        self.assertIn("SHA-256 冲突", self.run_cli(
+            *repair, "--apply", "--expect-sha256", "0" * 64, "--reason", "错误的哈希", "--force", code=1))
+        self.run_cli(*repair, *apply, "--force")
+
+        receipt = json.loads((directory / "000003.md").read_text(encoding="utf-8").split("---\n")[1])["ref_repair"]
+        self.assertEqual(receipt["before_sha256"], original_hash)
+        self.assertEqual(receipt["after_refs"], ["R-01@1"])
+        self.assertEqual(receipt["reason"], "补录采信关系")
+        self.assertTrue(receipt["forced"])
+        self.assertNotEqual(receipt["after_sha256"], original_hash)
+        self.assertEqual(revision.read_bytes(), raw)
+        self.assertEqual((directory / "000002.md").read_bytes(), snapshot)
+        self.assertEqual(self.run_cli("brief", "R-02", "--at", "before"), history)
+        self.assertIn("引用 `R-01@1`", self.run_cli("brief", "R-02"))
+        hits = self.run_cli("find", "--downstream", "R-01@1")
+        self.assertIn("直接引用 · R-01@1 → R-02@1", hits)
+        self.assertNotIn("R-02@3", hits)
+        self.assertIn("会形成循环", self.run_cli("repair", "refs", "R-01@1", "--add", "R-02@1", code=1))
+
+        remove = ("repair", "refs", "R-02@1", "--remove", "R-01@1", "--force", "--apply", "--reason", "修正补录")
+        self.assertIn("SHA-256 冲突", self.run_cli(*remove, "--expect-sha256", original_hash, code=1))
+        self.run_cli(*remove, "--expect-sha256", receipt["after_sha256"])
+        self.assertIn("无已登记的下游引用", self.run_cli("find", "--downstream", "R-01@1"))
+        self.assertEqual(self.run_cli("brief", "R-02", "--at", "before"), history)
+
+    def test_reopen_preserves_historical_verification_and_exposes_recheck_origin(self):
+        self.run_cli("record", "R-01", "--expect", "R-01@1", "--status", "closed",
+                     "--verify", "confirmed", "--checked", "第一份样本")
+        closed = self.run_cli("brief", "R-01")
+        self.assertIn("已验收(confirmed)", closed.splitlines()[1])
+        self.assertIn("审阅版本：R-01@1", closed)
+        self.run_cli("record", "R-01", "--expect", "R-01@2", "--snapshot", "closed")
+        self.run_cli("record", "R-01", "--expect", "R-01@3", "--status", "open",
+                     "--recheck-of", "R-01@1", "--text", "发现重复 ID", "--next", "对照新样本")
+        current = self.run_cli("brief", "R-01")
+        self.assertIn("open · 读到 R-01@4 · 待复核", current)
+        self.assertIn("## 历史验收", current)
+        self.assertIn("## 重开交接 (R-01@4)", current)
+        self.assertIn("发现重复 ID", current)
+        self.assertIn("下一项检查：对照新样本", current)
+        self.assertIn("find --downstream R-01@1", current)
+        self.assertIn("[待复核]", self.run_cli("list"))
+        self.assertIn("已验收(confirmed)", self.run_cli("brief", "R-01", "--at", "closed").splitlines()[1])
+
+        self.run_cli("record", "R-01", "--expect", "R-01@4", "--verify", "confirmed",
+                     "--reviewed-ref", "R-01@1", "--checked", "第四份样本")
+        self.assertIn("已验收(confirmed)", self.run_cli("brief", "R-01").splitlines()[1])
+        self.run_cli("record", "R-01", "--expect", "R-01@5", "--target", "3.3.0 build-a",
+                     "--judgment", "仅唯一 ID 有序", "--evidence", "new.bin#order")
+        self.assertIn("待复核", self.run_cli("brief", "R-01").splitlines()[1])
+        invalid = self.run_cli("record", "R-01", "--expect", "R-01@6", "--verify", "confirmed",
+                               "--reviewed-ref", "R-01@3", "--checked", "样本", code=1)
+        self.assertIn("找不到本 Issue", invalid)
+
     def test_work_queue_stale_write_and_feedback(self):
         self.assertIn("R-01 [open]", self.run_cli("brief"))
         self.run_cli("record", "R-01", "--expect", "R-01@1", "--status", "active")

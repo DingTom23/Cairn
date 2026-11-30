@@ -72,6 +72,8 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("[sample] 二", current)
                 hits = await self.tool(session, "find", query="évidence originale", issue="R-01")
                 self.assertIn("R-01@3", hits)
+                downstream = await self.tool(session, "find", downstream="R-01@1")
+                self.assertIn("直接引用 · R-01@1 → R-01@3", downstream)
                 tag = await self.tool(session, "record", issue="R-01", expect="R-01@3",
                                       tag="recheck", on="R-01@3", chain=True)
                 self.assertIn("操作 ID：R-01@4", tag)
@@ -94,6 +96,13 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("[hash_mismatch]", failed.content[0].text)
                 auto = await self.tool(session, "record", issue="R-02", expect="R-02@1", snapshot=True)
                 self.assertIn("快照名：auto-", auto)
+                await self.tool(session, "record", issue="R-02", expect="R-02@2", status="closed",
+                                verify="confirmed", reviewed_ref="R-02@1", checked=["原样本"])
+                await self.tool(session, "record", issue="R-02", expect="R-02@3", status="open",
+                                recheck_of="R-02@1", text="换样本复查")
+                handoff = await self.tool(session, "brief", issue="R-02")
+                self.assertIn("读到 R-02@4 · 待复核", handoff)
+                self.assertIn("find --downstream R-02@1", handoff)
 
     async def test_structured_errors_and_option_boundaries(self):
         async with stdio_client(self.server_params) as (reader, writer):
@@ -158,9 +167,32 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("## alpha\nalpha/R-01 [open] alpha new title", listing)
                 self.assertIn("## beta\nbeta/R-01 [open] beta title", listing)
 
+                await self.tool(session, "record", project="alpha", issue="R-01", expect="alpha/R-01@2",
+                                text="采用首条记录", ref=["alpha/R-01@1"])
+                downstream = await self.tool(session, "find", project="alpha", downstream="alpha/R-01@1")
+                self.assertIn("alpha/R-01@1 → alpha/R-01@3", downstream)
+                empty = await self.tool(session, "find", project="beta", downstream="beta/R-01@1")
+                self.assertIn("beta/R-01@1 无已登记的下游引用", empty)
+                wrong_project = await session.call_tool("cairn_find", {
+                    "project": "beta", "downstream": "alpha/R-01@1",
+                })
+                self.assertTrue(wrong_project.isError, wrong_project)
+                self.assertIn("不匹配", wrong_project.structuredContent["stderr"])
+
                 await self.tool(session, "record", project="alpha", create=True, prefix="UPX0", title="alpha upx issue")
+                await self.tool(session, "record", project="alpha", issue="UPX0-01", expect="alpha/UPX0-01@1",
+                                text="采用另一工单的记录", ref=["alpha/R-01@3"])
+                downstream = await self.tool(session, "find", project="alpha", downstream="alpha/R-01@1")
+                self.assertIn("alpha/R-01@1 → alpha/R-01@3 → alpha/UPX0-01@2", downstream)
+                self.assertIn("引用 `alpha/R-01@3`", await self.tool(session, "brief", project="alpha", issue="UPX0-01"))
+                cross_ref = await session.call_tool("cairn_record", {
+                    "project": "alpha", "issue": "UPX0-01", "expect": "alpha/UPX0-01@2",
+                    "ref": ["beta/R-01@1"],
+                })
+                self.assertTrue(cross_ref.isError, cross_ref)
+                self.assertIn("不匹配", cross_ref.structuredContent["stderr"])
                 cross_rel = await session.call_tool("cairn_record", {
-                    "project": "alpha", "issue": "alpha/UPX0-01", "expect": "alpha/UPX0-01@1",
+                    "project": "alpha", "issue": "alpha/UPX0-01", "expect": "alpha/UPX0-01@2",
                     "blocked_by": ["beta/R-01"],
                 })
                 self.assertTrue(cross_rel.isError)
