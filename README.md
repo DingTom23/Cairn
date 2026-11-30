@@ -62,8 +62,37 @@ python -I research.py record R-01 --undo '<整链打标返回的操作 ID>' --re
 
 `--tag` 默认给 Issue 打标，`--on` 可指定单条记录。`--chain` 从指定版本沿已记录的 `--ref` 展开同一 Issue 的上游引用，并保存当次命中清单。打标回执明示 `操作 ID`，值就是该次打标记录的 `ISSUE@版本`。把它传给 `--undo`。重复撤回返回同一条撤回记录，另一笔操作产生的同名标签继续有效。
 
+## 本地 MCP
+
+`research_mcp.py` 由客户端通过 `stdio` 启动，并调用 `research.py` 执行命令。`--root` 固定 server 使用的项目目录。安装依赖时使用和客户端启动命令相同的 Python 环境。原 CLI 无需安装 MCP 依赖。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+```
+
+macOS 或 Linux 的虚拟环境解释器路径为 `.venv/bin/python`。
+
+在使用 Cairn 的受信任 Codex 项目下创建 `.codex/config.toml`，将下面的路径改为本机绝对路径。`--root` 指向项目数据目录，和解释器及脚本路径分别填写。[Codex MCP 配置](https://developers.openai.com/codex/mcp)
+
+```toml
+[mcp_servers.cairn]
+command = 'D:\Cairn\.venv\Scripts\python.exe'
+args = ['-I', 'D:\Cairn\research_mcp.py', '--root', 'D:\Cairn']
+```
+
+| 工具 | 入参示例 | 行为 |
+| --- | --- | --- |
+| `cairn_brief` | `{"issue":"R-01","check_evidence":true}` | 读 Issue 或快照，省略 `issue` 读工作队列。 |
+| `cairn_find` | `{"query":"排序规则","source":"lab","pin":true}` | 搜本地记录或已登记的只读来源。 |
+| `cairn_record` | `{"issue":"R-01","expect":"R-01@2","next":"比较第二批样本"}` | 追加记录，也能创建快照、打标、撤回和反馈。`attempt`、`evidence`、`ref` 接受数组。`note` 只接受项目内相对路径。 |
+
+MCP 成功和执行错误都返回 `structuredContent` 中的 `exit_code`、`stdout`、`stderr`，并显示原 CLI 文本。版本冲突、证据校验失败等以 `isError: true` 返回。启动或超时错误的 `exit_code` 为 `null`。写回超时后先读 Brief 确认记录状态，再决定是否重试。
+
 ## 回归测试
 
 ```powershell
 python -I -m unittest discover -s tests -v
 ```
+
+使用安装了 `requirements-mcp.txt` 的解释器运行同一命令，就会同时执行真实 `stdio` 协议测试。
