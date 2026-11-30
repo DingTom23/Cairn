@@ -4,10 +4,10 @@
 
 接手时先交代当前判断、关键反例和各自适用的构建。Brief 有具体可执行的只读检查时，做完并报告观察与下一步决定。对外部文件的引用仅提供资料和定位。
 
-工作队列用 `python research.py brief`。对要复用的已登记证据，可运行 `brief <Issue ID> --check-evidence`。已有外部资料用 `find <关键词> --source <来源 ID>` 定位。命中结果的版本范围以原文为准。
+工作队列用 `cairn_brief` / `python -I research.py brief`，全量枚举（开单前必查）用 `cairn_list` / `python -I research.py list`。对要复用的已登记证据，可运行 `brief <Issue ID> --check-evidence`。已有外部资料用 `find <关键词> --source <来源 ID>` 定位。命中结果的版本范围以原文为准。
 
-用户授权推进 Issue 时，从 Brief 做完一个可以交接的检查。用 `cairn_record` 的 `expect` 字段或 CLI 的 `record <Issue ID> --expect <Brief 的 ISSUE@版本>` 写回证据、判断和下一步或暂停原因。遇到版本冲突先重新读取。实际踩到的 Cairn 问题用 `cairn_record` 的 `feedback_for` 字段或 CLI 的 `record --feedback-for <Issue ID> --title <问题> --text <复现、实际行为和期望行为>` 单独立单。
+用户授权推进 Issue 时，从 Brief 做完一个可以交接的检查。**所有已有 Issue 的写回（包括追加、改名、快照、打标、撤回）都必须带 `expect`**（MCP 用 `expect`，CLI 用 `record <Issue ID> --expect <Brief 的 ISSUE@版本>`）。遇到版本冲突先重新读取。实际踩到的 Cairn 问题用 `cairn_record` 的 `feedback_for` 字段或 CLI 的 `record --feedback-for <Issue ID> --title <问题> --text <复现、实际行为和期望行为>` 单独立单。
 
-新建用 `create: true` 加 `title`，或 CLI 的 `--create --title`。改名用 `rename` 加 `expect` 单独提交。多项目 MCP 中，读单条 Issue、搜索和写回时明确给出 `project`。已有 Issue 的 `expect` 使用 Brief 返回的 `project/ISSUE@版本`。
+新建前先调 `list` / `cairn_list` 查全量；新建用 `create: true` 加 `title`（省略 Issue ID 可自动取号，配合 `prefix` 如 `UPX0` 可按模块分配；若标题查重提示命中且确认不重复再加 `force`）。改名用 `rename` 加 `expect` 单独提交。内联正文写 `text`，`note` 只接受项目内相对文件路径。多项目 MCP 中，读单条 Issue、搜索和写回时明确给出 `project`。已有 Issue 的 `expect` 使用 Brief 返回的 `project/ISSUE@版本`。
 
-已知证据文件和行号时用 `cairn_pin`，或 CLI 的 `pin <文件> <行号或区间> --source <来源>`。把返回的片段定位器传给 `record` 的 `evidence`。跨目标的整体裁决写 `issue_judgment`，CLI 参数为 `--issue-judgment`。
+已知证据文件和行号时用 `cairn_pin`，或 CLI 的 `pin <文件> <行号或区间> --source <来源>`。把返回的片段定位器传给 `record` 的 `evidence`。跨目标的整体裁决写 `issue_judgment`（CLI `--issue-judgment`）。跨 Issue 关系使用 `duplicate_of`、`superseded_by`、`blocked_by`、`unblock`；独立复核使用 `verify` + `checked` + `unchecked`；价值评估使用 `hypothesis_value`、`expected_value`、`finding_value`、`info_gain`。

@@ -1,0 +1,145 @@
+"""Command-line interface for Cairn."""
+
+import argparse
+from pathlib import Path
+import sys
+
+from cairn.errors import CairnError
+from cairn.models import FINDING_VALUES, STATUSES, VALUE_LEVELS, VERIFICATION_VERDICTS
+from cairn.records import record
+from cairn.sources import pin_excerpt
+from cairn.store import read_issue
+from cairn.views import brief, find, list_issues, queue
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def nonempty(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("内容不能为空。")
+    return value.strip()
+
+
+def positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("需要正整数。")
+    return number
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Cairn 本地研究日志")
+    parser.add_argument("--root", type=Path, default=ROOT, help="项目目录，默认使用脚本所在目录")
+    parser.add_argument("--project-id", help=argparse.SUPPRESS)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    read = commands.add_parser("brief", help="读工作队列或单个 Issue")
+    read.add_argument("issue", nargs="?")
+    read.add_argument("--since", type=nonempty, help="比较指定快照，默认比较最近一次")
+    read.add_argument("--at", type=nonempty, help="读取指定快照时的 Brief")
+    read.add_argument("--check-evidence", action="store_true", help="检查 Brief 显示的已登记外部证据")
+    read.add_argument("--feedback", action="store_true", help="队列只列反馈工单")
+    read.add_argument("--status", choices=(*STATUSES, "all"), help="过滤工作队列，默认 open 和 active")
+    read.add_argument("--limit", type=positive, default=8, help="队列、变化或标签各自的展示上限")
+
+    listing = commands.add_parser("list", help="全量枚举 Issue 列表（ID、状态、标题与关系徽章）")
+    listing.add_argument("--status", choices=(*STATUSES, "all"), default="all", help="按状态过滤，默认 all")
+    listing.add_argument("--feedback", action="store_true", help="只列反馈工单")
+    listing.add_argument("--prefix", type=nonempty, help="按 ID 前缀过滤，例如 UPX0")
+    listing.add_argument("--limit", type=positive, default=None, help="可选上限，默认不截断全量输出")
+
+    search = commands.add_parser("find", help="检索记录、Notes、引用和有效标签")
+    search.add_argument("query", type=nonempty)
+    search.add_argument("--issue")
+    search.add_argument("--source", type=nonempty, help="只读搜索已登记的外部 Markdown 笔记")
+    search.add_argument("--pin", action="store_true", help="让外部命中包含可传给 --evidence 的文件 SHA-256")
+    search.add_argument("--target", type=nonempty, help="按样本或构建字符串过滤，可用版本号子串")
+    search.add_argument("--limit", type=positive, default=20)
+
+    pin = commands.add_parser("pin", help="按来源、文件与行号生成片段定位器")
+    pin.add_argument("path", type=nonempty)
+    pin.add_argument("lines", type=nonempty, help="行号或行范围，例如 42 或 42-45")
+    pin.add_argument("--source", type=nonempty, required=True)
+
+    write = commands.add_parser("record", help="追加 Markdown、快照、标签或标签撤回")
+    write.add_argument("issue", nargs="?")
+    body = write.add_mutually_exclusive_group()
+    body.add_argument("--note", type=nonempty, help="UTF-8 Markdown 文件路径（允许 BOM），不能传内联文本")
+    body.add_argument("--text", type=nonempty, help="直接追加短 Markdown 笔记")
+    write.add_argument("--title", type=nonempty, help="新建 Issue 的标题")
+    write.add_argument("--prefix", type=nonempty, help="配合 --create 自动取号的前缀，例如 UPX0（默认 R）")
+    write.add_argument("--force", action="store_true", help="配合 --create 强制忽略重复标题警告")
+    write.add_argument("--status", choices=STATUSES, help="设置 Issue 状态")
+    write.add_argument("--expect", type=nonempty, help="仅在 Issue 仍为此版本时提交（修改已有 Issue 必填）")
+    write.add_argument("--feedback-for", type=nonempty, help="为此 Issue 创建反馈工单，可省略 F-* ID")
+    write.add_argument("--target", type=nonempty, help="该条记录的具体样本或构建身份")
+    write.add_argument("--focus", action="store_true", help="把 Issue 的当前目标切到 --target")
+    write.add_argument("--issue-judgment", type=nonempty, help="整个 Issue 的判断，不受 target 切换影响")
+    write.add_argument("--judgment", type=nonempty)
+    write.add_argument("--counterexample", type=nonempty)
+    write.add_argument("--attempt", type=nonempty, action="append", default=[], help="记一次尝试，可重复")
+    write.add_argument("--next", type=nonempty)
+    write.add_argument("--decision", type=nonempty, help="下一项检查的什么结果会改变什么决定")
+    write.add_argument("--mapping", type=nonempty, help="实际使用的对象对应和适用边界")
+    write.add_argument("--evidence", type=nonempty, action="append", default=[], help="原始文件、提交或样本定位器，可重复")
+    write.add_argument("--ref", type=nonempty, action="append", default=[], help="本 Issue 的上游记录引用，可重复")
+
+    # Cross-issue relations
+    write.add_argument("--duplicate-of", "--duplicate", dest="duplicate_of", type=nonempty, help="标记此 Issue 与指定 Issue 重复")
+    write.add_argument("--superseded-by", type=nonempty, help="标记此 Issue 已被指定 Issue 取代")
+    write.add_argument("--blocked-by", type=nonempty, action="append", default=[], help="声明被指定 Issue 阻断，可重复")
+    write.add_argument("--unblock", type=nonempty, action="append", default=[], help="解除指定阻塞 Issue，可重复")
+
+    # Independent verification
+    write.add_argument("--verify", choices=VERIFICATION_VERDICTS, help="记录独立验收结论")
+    write.add_argument("--checked", type=nonempty, action="append", default=[], help="独立抽查过的锚点或样本，可重复")
+    write.add_argument("--unchecked", type=nonempty, help="尚未验证的残余范围或驳回理由")
+
+    # Value layer
+    write.add_argument("--hypothesis-value", choices=VALUE_LEVELS, help="假设成立后的潜在影响")
+    write.add_argument("--expected-value", choices=VALUE_LEVELS, help="当前投入研究的预期收益")
+    write.add_argument("--finding-value", choices=FINDING_VALUES, help="研究结案或复核后的实际结论价值")
+    write.add_argument("--info-gain", type=nonempty, help="可消除的不确定性或可决定的下游选择")
+
+    operation = write.add_mutually_exclusive_group()
+    operation.add_argument("--create", action="store_true", help="只新建，已有 ID 会报错，省略 ID 时分配 R-* 或 <prefix>-* ID")
+    operation.add_argument("--rename", type=nonempty, help="显式修改已有 Issue 的标题，需要 --expect")
+    operation.add_argument("--snapshot", type=nonempty, help="按名称保存当前引用及其 SHA-256")
+    operation.add_argument("--tag", type=nonempty)
+    operation.add_argument("--undo", type=nonempty, help="按操作引用撤回一次打标")
+    write.add_argument("--on", type=nonempty, help="标签目标，默认 Issue 本身，或指定 ISSUE@版本")
+    write.add_argument("--chain", action="store_true", help="从 --on 指定的记录沿 --ref 向上游打标")
+    write.add_argument("--reason", type=nonempty, help="撤回理由")
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    args.root = args.root.resolve()
+    try:
+        if args.command == "pin":
+            print(pin_excerpt(args.root, args.source, args.path, args.lines))
+            return 0
+        if args.command == "find":
+            return 0 if find(args) else 1
+        if args.command == "list":
+            list_issues(args)
+            return 0
+        if args.command == "record":
+            record(args)
+        elif not args.issue:
+            if args.at or args.since or args.check_evidence:
+                raise CairnError("--at、--since、--check-evidence 需要指定 Issue ID。")
+            queue(args)
+        else:
+            if args.feedback or args.status:
+                raise CairnError("--feedback 和 --status 用于工作队列，省略 Issue ID。")
+            entries = read_issue(args.root, args.issue)
+            if not entries:
+                raise CairnError(f"找不到 Issue {args.issue}。")
+            return 0 if brief(args, entries) else 1
+    except (CairnError, OSError, UnicodeError) as error:
+        print(f"research: {error}", file=sys.stderr)
+        return 1
+    return 0

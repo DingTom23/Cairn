@@ -1,0 +1,293 @@
+"""Validation and write logic for Cairn journal records."""
+
+from pathlib import Path
+
+from cairn.errors import JournalError
+from cairn.models import PREFIX_RE, current_target
+from cairn.sources import capture_excerpts
+from cairn.store import (
+    append_entry,
+    create_auto_entry,
+    display_ref,
+    entry_by_ref,
+    find_similar_issues,
+    latest_field,
+    read_issue,
+    snapshot_refs,
+    tag_targets,
+)
+
+
+def read_note_file(path_value) -> str:
+    raw = str(path_value)
+    preview = raw.replace("\r", " ").replace("\n", " ").strip()
+    if len(preview) > 60:
+        preview = preview[:60] + "…"
+    if not raw.strip() or "\n" in raw or "\r" in raw:
+        raise JournalError(
+            f"找不到 --note 文件（{preview or '<空>'}）。--note 需要 UTF-8 文件路径；直接写内联正文请改用 --text。"
+        )
+    candidate = Path(raw)
+    try:
+        is_file = candidate.is_file()
+    except OSError:
+        is_file = False
+    if not is_file:
+        raise JournalError(
+            f"找不到 --note 文件（{preview}）。--note 需要 UTF-8 文件路径；直接写内联正文请改用 --text。"
+        )
+    return candidate.read_text(encoding="utf-8-sig")
+
+
+def _unique_preserve(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(items))
+
+
+def _validate_relation_target(root: Path, self_issue: str | None, target_issue: str, flag: str) -> None:
+    if self_issue and target_issue == self_issue:
+        raise JournalError(f"{flag} 不能指向当前 Issue 自身（{target_issue}）。")
+    if not read_issue(root, target_issue):
+        raise JournalError(f"{flag} 引用的 Issue {target_issue} 不存在。")
+
+
+def _build_value_payload(args) -> dict[str, str]:
+    value: dict[str, str] = {}
+    mapping = (
+        ("hypothesis", getattr(args, "hypothesis_value", None)),
+        ("expected", getattr(args, "expected_value", None)),
+        ("finding", getattr(args, "finding_value", None)),
+        ("info_gain", getattr(args, "info_gain", None)),
+    )
+    for key, val in mapping:
+        if val is not None:
+            value[key] = val
+    return value
+
+
+def _build_verification_payload(args, note_text: str) -> dict | None:
+    verify = getattr(args, "verify", None)
+    checked = _unique_preserve(getattr(args, "checked", []) or [])
+    unchecked = getattr(args, "unchecked", None)
+    if (checked or unchecked) and not verify:
+        raise JournalError("--checked 和 --unchecked 需要与 --verify 一起使用。")
+    if not verify:
+        return None
+    if not (checked or args.evidence):
+        raise JournalError("--verify 需要至少提供 --checked 抽查项或 --evidence 证据锚点。")
+    if verify == "partial" and not unchecked:
+        raise JournalError("--verify partial 必须用 --unchecked 写明尚未验证的残余范围。")
+    if verify == "rejected" and not (unchecked or args.counterexample or note_text.strip()):
+        raise JournalError("--verify rejected 需要用 --unchecked、--counterexample 或正文说明驳回原因。")
+    payload: dict = {"verdict": verify}
+    if checked:
+        payload["checked"] = checked
+    if unchecked:
+        payload["unchecked"] = unchecked
+    return payload
+
+
+def record(args) -> None:
+    project_id = getattr(args, "project_id", None)
+    creating = bool(args.create or args.feedback_for)
+    prefix = getattr(args, "prefix", None)
+    force = bool(getattr(args, "force", False))
+
+    if prefix is not None:
+        if not args.create or args.issue or args.feedback_for:
+            raise JournalError("--prefix 仅可在省略 Issue ID 且使用 --create 自动取号时指定。")
+        if not PREFIX_RE.fullmatch(prefix):
+            raise JournalError(f"无效前缀 {prefix!r}，需以大写字母开头，仅含大写字母和数字，例如 UPX0。")
+    if force and not args.create:
+        raise JournalError("--force 只用于 --create 跳过重复标题拦截。")
+
+    if not args.issue and not creating:
+        raise JournalError("record 需要 Issue ID。新建可用 --create（可配合 --prefix）或 --feedback-for 自动取号。")
+    if creating and args.expect:
+        raise JournalError("新建不能与 --expect 合用。")
+
+    entries = read_issue(args.root, args.issue) if args.issue else []
+    if creating and entries:
+        raise JournalError(f"{args.issue} 已存在，新建已拒绝。")
+    if not creating and not entries:
+        raise JournalError(f"找不到 Issue {args.issue}。如需新建，使用 --create --title。")
+
+    if not creating:
+        if not args.expect:
+            if args.rename:
+                raise JournalError("改名需要 --expect <当前版本>。")
+            expected_now = display_ref(project_id, entries[-1].ref)
+            raise JournalError(f"修改已有 Issue {args.issue} 需要 --expect {expected_now}。请先读 brief 确认当前版本。")
+        if entries[-1].ref != args.expect:
+            actual = display_ref(project_id, entries[-1].ref)
+            raise JournalError(
+                f"版本冲突：期望 {display_ref(project_id, args.expect)}，当前 {actual}。重新读 brief 后再提交。"
+            )
+
+    if creating and not args.title:
+        raise JournalError("新建需要 --title。")
+    if args.title and not creating:
+        raise JournalError("--title 只用于新建。修改已有 Issue 标题请用 --rename <新标题> --expect <当前版本>。")
+
+    if args.feedback_for:
+        if args.issue and not args.issue.startswith("F-"):
+            raise JournalError("--feedback-for 只用于创建 F-* 工单。")
+        if not read_issue(args.root, args.feedback_for):
+            raise JournalError(f"找不到反馈关联的 Issue {args.feedback_for}。")
+
+    if args.create and not force:
+        similar = find_similar_issues(args.root, args.title)
+        if similar:
+            lines = "\n".join(
+                f"- {display_ref(project_id, issue)} [{status}] {title}"
+                for issue, status, title, _ in similar[:5]
+            )
+            raise JournalError(
+                f"检测到疑似重复的已有 Issue：\n{lines}\n"
+                "如确认非重复，请加 --force 重新提交；若应追加到已有单，请改用 --expect。"
+            )
+
+    fields = (
+        "title", "target", "focus", "issue_judgment", "judgment", "counterexample",
+        "attempt", "next", "decision", "mapping", "status", "feedback_for",
+    )
+    note_fields = {key: getattr(args, key) for key in fields if getattr(args, key)}
+    if len(args.attempt) == 1:
+        note_fields["attempt"] = args.attempt[0]
+
+    duplicate_of = getattr(args, "duplicate_of", None)
+    superseded_by = getattr(args, "superseded_by", None)
+    blocked_by = _unique_preserve(getattr(args, "blocked_by", []) or [])
+    unblock = _unique_preserve(getattr(args, "unblock", []) or [])
+    has_relation_args = bool(duplicate_of or superseded_by or blocked_by or unblock)
+    has_verify_args = bool(
+        getattr(args, "verify", None) or getattr(args, "checked", None) or getattr(args, "unchecked", None)
+    )
+    value_payload = _build_value_payload(args)
+
+    is_operation = bool(args.rename or args.snapshot or args.tag or args.undo)
+    if is_operation and (
+        note_fields or args.note is not None or args.text or args.evidence or args.ref
+        or has_relation_args or has_verify_args or value_payload
+    ):
+        raise JournalError("改名、快照、打标、撤回须单独提交。")
+    if (args.on or args.chain) and not args.tag:
+        raise JournalError("--on 和 --chain 用于 --tag。")
+    if args.reason and not args.undo:
+        raise JournalError("--reason 用于 --undo。")
+
+    if args.rename:
+        append_entry(args.root, args.issue, entries, {"kind": "note", "title": args.rename}, project_id=project_id)
+        return
+    if args.snapshot:
+        if any(entry.kind == "snapshot" and entry.data["name"] == args.snapshot for entry in entries):
+            raise JournalError(f"快照 {args.snapshot!r} 已存在。")
+        append_entry(
+            args.root,
+            args.issue,
+            entries,
+            {"kind": "snapshot", "name": args.snapshot, "refs": snapshot_refs(entries)},
+            project_id=project_id,
+        )
+        return
+    if args.tag:
+        on = args.on or args.issue
+        targets = tag_targets(entries, args.issue, on, args.chain)
+        operation = append_entry(
+            args.root,
+            args.issue,
+            entries,
+            {"kind": "tag", "label": args.tag, "on": on, "chain": args.chain, "targets": targets},
+            project_id=project_id,
+        )
+        print(f"操作 ID：{display_ref(project_id, operation)}（--undo {operation}）")
+        print("已打标：" + ", ".join(targets))
+        return
+    if args.undo:
+        if not any(entry.kind == "tag" and entry.ref == args.undo for entry in entries):
+            raise JournalError(f"找不到本 Issue 的打标操作 {args.undo!r}。")
+        for entry in entries:
+            if entry.kind == "undo" and entry.data["operation"] == args.undo:
+                print(f"{display_ref(project_id, entry.ref)}  已撤回 {display_ref(project_id, args.undo)}")
+                return
+        if not args.reason:
+            raise JournalError("撤回需要 --reason。")
+        append_entry(
+            args.root,
+            args.issue,
+            entries,
+            {"kind": "undo", "operation": args.undo, "reason": args.reason},
+            project_id=project_id,
+        )
+        return
+
+    if args.decision and not args.next:
+        raise JournalError("--decision 需要与 --next 一起填写。")
+    if args.focus and not args.target:
+        raise JournalError("--focus 需要明确的 --target。")
+    if (args.judgment or args.counterexample or args.mapping) and not (args.target and args.evidence):
+        raise JournalError("--judgment、--counterexample、--mapping 需要同时提供 --target 和 --evidence。")
+
+    if duplicate_of:
+        _validate_relation_target(args.root, args.issue, duplicate_of, "--duplicate-of")
+    if superseded_by:
+        _validate_relation_target(args.root, args.issue, superseded_by, "--superseded-by")
+    for dep in blocked_by:
+        _validate_relation_target(args.root, args.issue, dep, "--blocked-by")
+    for dep in unblock:
+        _validate_relation_target(args.root, args.issue, dep, "--unblock")
+
+    for ref in args.ref:
+        entry_by_ref(entries, ref)
+
+    note = read_note_file(args.note) if args.note is not None else args.text or ""
+    verification_payload = _build_verification_payload(args, note)
+
+    is_feedback_create = bool(args.feedback_for) or (args.issue is not None and args.issue.startswith("F-") and not entries)
+    if is_feedback_create and not note.strip():
+        raise JournalError("反馈工单需要 --text 或 --note，写清复现步骤、实际行为与期望行为。")
+
+    if args.status in ("paused", "closed") and not (
+        note.strip() or args.next or args.judgment or args.issue_judgment
+        or duplicate_of or superseded_by or verification_payload
+    ):
+        raise JournalError(f"切换到 {args.status} 时，请提供正文、判断、关系或下一步作为原因或恢复条件。")
+
+    if not (
+        note.strip() or note_fields or has_relation_args or verification_payload
+        or value_payload or args.evidence or args.ref
+    ):
+        raise JournalError("没有内容可记录。内联正文请用 --text，文件请用 --note <UTF-8 Markdown 文件>。")
+
+    if args.target and current_target(entries) is None:
+        note_fields["focus"] = True
+    if (args.attempt or args.next) and not args.target:
+        target = current_target(entries)
+        if target:
+            note_fields["target"] = target
+
+    data: dict = {"kind": "note", **note_fields}
+    if duplicate_of:
+        data["duplicate_of"] = duplicate_of
+    if superseded_by:
+        data["superseded_by"] = superseded_by
+    if blocked_by:
+        data["blocked_by"] = blocked_by
+    if unblock:
+        data["unblock"] = unblock
+    if verification_payload:
+        data["verification"] = verification_payload
+    if value_payload:
+        data["value"] = value_payload
+    if args.evidence:
+        data["evidence"] = _unique_preserve(args.evidence)
+        excerpts = capture_excerpts(args.root, data["evidence"])
+        if excerpts:
+            data["evidence_excerpts"] = excerpts
+    if args.ref:
+        data["refs"] = _unique_preserve(args.ref)
+
+    if not args.issue:
+        auto_prefix = "F" if args.feedback_for else (prefix or "R")
+        create_auto_entry(args.root, auto_prefix, data, note, project_id=project_id)
+    else:
+        append_entry(args.root, args.issue, entries, data, note, project_id=project_id)

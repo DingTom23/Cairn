@@ -43,10 +43,13 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
         )
         async with stdio_client(self.server_params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
-                await session.initialize()
+                init_result = await session.initialize()
+                for expected_instr in ("cairn_list", "open", "active", "paused", "closed", "text", "note"):
+                    self.assertIn(expected_instr, init_result.instructions)
                 tools = {item.name: item for item in (await session.list_tools()).tools}
-                self.assertEqual(set(tools), {"cairn_brief", "cairn_find", "cairn_pin", "cairn_record"})
+                self.assertEqual(set(tools), {"cairn_brief", "cairn_list", "cairn_find", "cairn_pin", "cairn_record"})
                 self.assertTrue(tools["cairn_brief"].annotations.readOnlyHint)
+                self.assertTrue(tools["cairn_list"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_find"].annotations.readOnlyHint)
                 self.assertIn("exit_code", tools["cairn_record"].outputSchema["properties"])
                 found = await self.tool(session, "find", query="évidence", source="lab", pin=True)
@@ -145,6 +148,71 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("alpha/R-01@2", matches)
                 self.assertNotIn("alpha new title", await self.tool(session, "brief", project="beta", issue="R-01"))
                 self.assertFalse((self.root / "checkout b/research/R-01/000002.md").exists())
+
+                listing = await self.tool(session, "list")
+                self.assertIn("## alpha\nalpha/R-01 [open] alpha new title", listing)
+                self.assertIn("## beta\nbeta/R-01 [open] beta title", listing)
+
+                await self.tool(session, "record", project="alpha", create=True, prefix="UPX0", title="alpha upx issue")
+                cross_rel = await session.call_tool("cairn_record", {
+                    "project": "alpha", "issue": "alpha/UPX0-01", "expect": "alpha/UPX0-01@1",
+                    "blocked_by": ["beta/R-01"],
+                })
+                self.assertTrue(cross_rel.isError)
+                self.assertIn("不匹配", cross_rel.structuredContent["stderr"])
+
+    async def test_single_project_list_prefix_dedup_note_relations_verify_value(self):
+        async with stdio_client(self.server_params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                first = await self.tool(
+                    session, "record", create=True, prefix="UPX0",
+                    title="分析 UPX0 节区结构", status="active",
+                    hypothesis_value="high", expected_value="high", info_gain="决定是否继续逆向打包器",
+                )
+                self.assertIn("UPX0-01@1", first)
+
+                missing_expect = await session.call_tool("cairn_record", {"issue": "UPX0-01", "text": "忘记传 expect"})
+                self.assertTrue(missing_expect.isError)
+                self.assertIn("需要 --expect UPX0-01@1", missing_expect.structuredContent["stderr"])
+
+                inline_note = await session.call_tool("cairn_record", {
+                    "issue": "UPX0-01", "expect": "UPX0-01@1", "note": "第一行正文\n第二行正文",
+                })
+                self.assertTrue(inline_note.isError)
+                self.assertIn("请改用 text", inline_note.structuredContent["stderr"])
+
+                dup_reject = await session.call_tool("cairn_record", {
+                    "create": True, "prefix": "UPX0", "title": "分析UPX0节区结构",
+                })
+                self.assertTrue(dup_reject.isError)
+                self.assertIn("疑似重复", dup_reject.structuredContent["stderr"])
+
+                second = await self.tool(
+                    session, "record", create=True, prefix="UPX0", force=True,
+                    title="分析UPX0节区结构（补充）", status="closed", duplicate_of="UPX0-01",
+                )
+                self.assertIn("UPX0-02@1", second)
+
+                verified = await self.tool(
+                    session, "record", issue="UPX0-01", expect="UPX0-01@1",
+                    verify="partial", checked=["header@0x100"], unchecked="未抽查 3.4.5 beta",
+                    finding_value="negative-gold", status="closed",
+                )
+                self.assertIn("UPX0-01@2", verified)
+
+                listing = await self.tool(session, "list")
+                self.assertIn("UPX0-01 [closed]", listing)
+                self.assertIn("[ver:partial]", listing)
+                self.assertIn("[find:negative-gold]", listing)
+                self.assertIn("[dup→UPX0-01]", listing)
+
+                detail = await self.tool(session, "brief", issue="UPX0-01")
+                self.assertIn("## 独立验收", detail)
+                self.assertIn("未验残余：未抽查 3.4.5 beta", detail)
+                self.assertIn("## 价值评估", detail)
+                self.assertIn("结论重要性：negative-gold", detail)
+                self.assertIn("重复来源：`UPX0-02` [closed]", detail)
 
 
 if __name__ == "__main__":
