@@ -7,3 +7,7 @@
 工作队列用 `python research.py brief`。对要复用的已登记证据，可运行 `brief <Issue ID> --check-evidence`。已有外部资料用 `find <关键词> --source <来源 ID>` 定位。命中结果的版本范围以原文为准。
 
 用户授权推进 Issue 时，从 Brief 做完一个可以交接的检查。用 `cairn_record` 的 `expect` 字段或 CLI 的 `record <Issue ID> --expect <Brief 的 ISSUE@版本>` 写回证据、判断和下一步或暂停原因。遇到版本冲突先重新读取。实际踩到的 Cairn 问题用 `cairn_record` 的 `feedback_for` 字段或 CLI 的 `record --feedback-for <Issue ID> --title <问题> --text <复现、实际行为和期望行为>` 单独立单。
+
+新建用 `create: true` 加 `title`，或 CLI 的 `--create --title`。改名用 `rename` 加 `expect` 单独提交。多项目 MCP 中，读单条 Issue、搜索和写回时明确给出 `project`。已有 Issue 的 `expect` 使用 Brief 返回的 `project/ISSUE@版本`。
+
+已知证据文件和行号时用 `cairn_pin`，或 CLI 的 `pin <文件> <行号或区间> --source <来源>`。把返回的片段定位器传给 `record` 的 `evidence`。跨目标的整体裁决写 `issue_judgment`，CLI 参数为 `--issue-judgment`。

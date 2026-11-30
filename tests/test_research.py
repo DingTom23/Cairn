@@ -16,7 +16,7 @@ class ResearchCLI(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.run_cli("record", "R-01", "--title", "两版样本对照", "--target", "3.3.0 build-a",
+        self.run_cli("record", "R-01", "--create", "--title", "两版样本对照", "--target", "3.3.0 build-a",
                      "--judgment", "顺序保持", "--evidence", "old.bin#order",
                      "--next", "读下一版本的顺序")
 
@@ -112,6 +112,32 @@ class ResearchCLI(unittest.TestCase):
         self.assertIn("· 第一条尝试", self.run_cli("find", "第一条尝试"))
         self.assertIn("· 第二条尝试", self.run_cli("find", "第二条尝试"))
 
+    def test_record_creation_and_rename_are_explicit(self):
+        self.assertIn("找不到 Issue R-99", self.run_cli("record", "R-99", "--title", "误写", code=1))
+        self.assertFalse((self.root / "research" / "R-99").exists())
+        self.assertIn("新建已拒绝", self.run_cli("record", "R-01", "--create", "--title", "撞号", code=1))
+        self.assertIn("--title 只用于新建", self.run_cli("record", "R-01", "--title", "误改名", code=1))
+        self.assertIn("改名需要 --expect", self.run_cli("record", "R-01", "--rename", "暂不允许", code=1))
+        self.run_cli("record", "R-01", "--expect", "R-01@1", "--text", "新一轮观察")
+        self.assertIn("两版样本对照", self.run_cli("brief", "R-01"))
+        self.run_cli("record", "R-01", "--expect", "R-01@2", "--snapshot", "before-rename")
+        self.assertIn("版本冲突", self.run_cli("record", "R-01", "--rename", "过期", "--expect", "R-01@2", code=1))
+        self.assertIn("R-01@4", self.run_cli("record", "R-01", "--rename", "新版标题", "--expect", "R-01@3"))
+        self.assertIn("# R-01 新版标题", self.run_cli("brief", "R-01"))
+        self.assertIn("# R-01 两版样本对照", self.run_cli("brief", "R-01", "--at", "before-rename"))
+        self.assertIn("R-02@1", self.run_cli("record", "--create", "--title", "自动分配"))
+
+    def test_issue_judgment_and_legacy_status_reason_appear_before_target(self):
+        self.run_cli("record", "R-01", "--status", "closed", "--target", "build-b",
+                     "--judgment", "旧写法的关单理由", "--evidence", "b.bin")
+        old = self.run_cli("brief", "R-01")
+        self.assertLess(old.index("旧写法的关单理由"), old.index("## 当前判断"))
+        self.run_cli("record", "R-01", "--status", "closed", "--issue-judgment", "全局关单理由")
+        brief = self.run_cli("brief", "R-01")
+        self.assertLess(brief.index("[Issue 通用] 全局关单理由"), brief.index("## 当前目标判断"))
+        self.assertIn("目标：3.3.0 build-a", brief)
+        self.assertNotIn("## 下一步", brief)
+
     def test_external_source_search_relocation_and_hash(self):
         root = self.root / "external"
         root.mkdir()
@@ -126,21 +152,41 @@ class ResearchCLI(unittest.TestCase):
         self.assertNotIn("unregistered", results)
         self.assertNotIn("sha256=", results)
         pinned = self.run_cli("find", "特殊版本", "--source", "lab", "--pin")
-        digest = sha256(content).hexdigest()
-        self.assertIn(f"@lab/results.md#L2 (sha256={digest})", pinned)
-        self.assertIn(f"@lab/results.md#L3 (sha256={digest})", pinned)
+        first_digest = sha256("特殊版本".encode()).hexdigest()
+        last_digest = sha256("再查特殊版本".encode()).hexdigest()
+        self.assertIn(f"@lab/results.md#L2 (excerpt-sha256={first_digest})", pinned)
+        self.assertIn(f"@lab/results.md#L3 (excerpt-sha256={last_digest})", pinned)
         self.assertIn("需要与 --source 一起使用", self.run_cli("find", "特殊版本", "--pin", code=1))
         locator = next(row.split(" [外部笔记", 1)[0] for row in pinned.splitlines() if "#L2 " in row)
-        self.run_cli("record", "R-02", "--title", "引用旧资料", "--target", "build-b", "--judgment", "已核对",
-                     "--evidence", locator)
+        self.assertEqual(locator, self.run_cli("pin", "results.md", "2", "--source", "lab").strip())
+        interval = self.run_cli("pin", "results.md", "2-3", "--source", "lab").strip()
+        interval_digest = sha256("特殊版本\n再查特殊版本".encode()).hexdigest()
+        self.assertEqual(f"@lab/results.md#L2-L3 (excerpt-sha256={interval_digest})", interval)
+        self.assertIn("不存在", self.run_cli("pin", "results.md", "9", "--source", "lab", code=1))
+        self.run_cli("record", "R-02", "--create", "--title", "引用旧资料", "--target", "build-b", "--judgment", "已核对",
+                     "--evidence", interval)
+        self.run_cli("record", "R-03", "--create", "--title", "旧格式证据", "--target", "build-b", "--judgment", "已核对",
+                     "--evidence", f"@lab/results.md#L2 (sha256={sha256(content).hexdigest()})")
         self.assertIn("[verified]", self.run_cli("brief", "R-02", "--check-evidence"))
         relocated = root.rename(self.root / "moved")
         config.write_text(json.dumps({"lab": {"root": "moved", "paths": ["results.md"]}}), encoding="utf-8")
         self.assertIn(normcase(str(relocated)), normcase(self.run_cli("brief", "R-02", "--check-evidence")))
         (relocated / evidence.name).write_bytes(content + b"changed")
-        self.assertIn("[hash_mismatch]", self.run_cli("brief", "R-02", "--check-evidence", code=1, output="stdout"))
+        self.assertIn("[verified]", self.run_cli("brief", "R-02", "--check-evidence"))
+        self.assertIn("[hash_mismatch]", self.run_cli("brief", "R-03", "--check-evidence", code=1, output="stdout"))
+        (relocated / evidence.name).write_bytes(b"prefix\n" + content)
+        moved = self.run_cli("brief", "R-02", "--check-evidence")
+        self.assertIn("[verified_excerpt] [source_anchor_changed]", moved)
+        self.assertIn("特殊版本", moved)
+        self.assertIn("与 pin 时不一致", self.run_cli("record", "R-04", "--create", "--title", "过期定位器",
+                                                    "--evidence", locator, code=1))
+        self.assertFalse((self.root / "research/R-04").exists())
         (relocated / evidence.name).unlink()
-        self.assertIn("[missing]", self.run_cli("brief", "R-02", "--check-evidence", code=1, output="stdout"))
+        self.assertIn("[verified_excerpt] [source_unavailable]", self.run_cli("brief", "R-02", "--check-evidence"))
+        self.assertIn("[missing]", self.run_cli("brief", "R-03", "--check-evidence", code=1, output="stdout"))
+        archived = self.root / "research/R-02/000001.md"
+        archived.write_text(archived.read_text(encoding="utf-8").replace("特殊版本", "错误内容"), encoding="utf-8")
+        self.assertIn("[excerpt_mismatch]", self.run_cli("brief", "R-02", "--check-evidence", code=1, output="stdout"))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from hashlib import sha256
-from io import StringIO
+from itertools import islice
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -11,6 +11,9 @@ import sys
 
 SOURCE_ID = r"[a-z][a-z0-9-]*"
 LOCATOR = re.compile(rf"@({SOURCE_ID})/([^#]+?)(?:#L([1-9][0-9]*))?(?: \(sha256=([a-fA-F0-9]{{64}})\))?")
+EXCERPT_LOCATOR = re.compile(
+    rf"@({SOURCE_ID})/([^#]+)#L([1-9][0-9]*)(?:-L([1-9][0-9]*))? \(excerpt-sha256=([a-fA-F0-9]{{64}})\)"
+)
 
 
 class SourceError(ValueError):
@@ -59,11 +62,63 @@ def load_sources(project):
     return sources
 
 
-def find_notes(project, name, query, limit, *, pin=False):
-    sources = load_sources(project)
+def excerpt_digest(text):
+    return sha256(text.encode("utf-8")).hexdigest()
+
+
+def read_excerpt(path, first, last):
+    if last < first or last > sys.maxsize:
+        raise SourceError("证据行范围无效。")
+    with path.open(encoding="utf-8-sig", newline="\n") as stream:
+        lines = [line.rstrip("\r\n") for line in islice(stream, first - 1, last)]
+    if len(lines) != last - first + 1:
+        raise SourceError(f"所选行在 {path} 中不存在。")
+    return "\n".join(lines)
+
+
+def excerpt_locator(name, relative, first, last, text):
+    if "#" in relative:
+        raise SourceError(f"证据路径含不能用于行定位器的 #：{relative}")
+    range_suffix = f"-L{last}" if last != first else ""
+    return f"@{name}/{relative}#L{first}{range_suffix} (excerpt-sha256={excerpt_digest(text)})"
+
+
+def source_for(sources, name):
     if name not in sources:
         raise SourceError(f"找不到来源 {name!r}，检查 research/sources.json。")
-    source = sources[name]
+    return sources[name]
+
+
+def pin_excerpt(project, name, relative, lines):
+    match = re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?", lines)
+    if not match:
+        raise SourceError("行号用正整数或区间，例如 42 或 42-45。")
+    first, last = (int(value or match[1]) for value in match.groups())
+    path = source_for(load_sources(project), name).locate(relative)
+    return excerpt_locator(name, relative, first, last, read_excerpt(path, first, last))
+
+
+def capture_excerpts(project, locators):
+    excerpts = {}
+    pinned = [locator for locator in locators if " (excerpt-sha256=" in locator]
+    if not pinned:
+        return excerpts
+    sources = load_sources(project)
+    for locator in pinned:
+        match = EXCERPT_LOCATOR.fullmatch(locator)
+        if not match:
+            raise SourceError(f"证据片段定位器无效：{locator}")
+        name, relative, first, last, digest = match.groups()
+        path = source_for(sources, name).locate(relative)
+        excerpt = read_excerpt(path, int(first), int(last or first))
+        if excerpt_digest(excerpt) != digest.lower():
+            raise SourceError(f"证据片段与 pin 时不一致：{locator}。核对原文后重新 pin。")
+        excerpts[locator] = excerpt
+    return excerpts
+
+
+def find_notes(project, name, query, limit, *, pin=False):
+    source = source_for(load_sources(project), name)
     print(f"来源 {name} · {source.root}")
     seen = set()
     shown = 0
@@ -81,23 +136,17 @@ def find_notes(project, name, query, limit, *, pin=False):
             relative = note.relative_to(source.root).as_posix()
             try:
                 actual = source.locate(relative)
-                if pin:
-                    # Keep the line numbers and digest tied to the very same bytes.
-                    raw = actual.read_bytes()
-                    reader = StringIO(raw.decode("utf-8-sig"), newline="\n")
-                else:
-                    reader = actual.open(encoding="utf-8-sig", newline="\n")
-                suffix = ""
-                with reader as stream:
+                with actual.open(encoding="utf-8-sig", newline="\n") as stream:
                     for number, line in enumerate(stream, 1):
                         if query not in line.casefold():
                             continue
                         if shown == limit:
                             print("还有匹配项，可提高 --limit 查看。")
                             return not incomplete
-                        if pin and not suffix:
-                            suffix = f" (sha256={sha256(raw).hexdigest()})"
-                        print(f"@{name}/{relative}#L{number}{suffix} [外部笔记，范围待核] · {line.strip()[:220]}")
+                        locator = f"@{name}/{relative}#L{number}"
+                        if pin:
+                            locator = excerpt_locator(name, relative, number, number, line.rstrip("\r\n"))
+                        print(f"{locator} [外部笔记，范围待核] · {line.strip()[:220]}")
                         shown += 1
             except (SourceError, OSError, UnicodeError) as error:
                 print(f"[unreadable] {note} · {error}", file=sys.stderr)
@@ -107,7 +156,31 @@ def find_notes(project, name, query, limit, *, pin=False):
     return not incomplete
 
 
-def describe_evidence(locator, sources, verify):
+def describe_excerpt(locator, sources, verify, excerpt):
+    match = EXCERPT_LOCATOR.fullmatch(locator)
+    if not match:
+        return f"{locator} [invalid_locator]", False
+    if excerpt is None:
+        return f"{locator} [excerpt_unstored]", False
+    name, relative, first, last, digest = match.groups()
+    if not isinstance(excerpt, str) or excerpt_digest(excerpt) != digest.lower():
+        return f"{locator} [excerpt_mismatch]", False
+    preview = repr(excerpt[:220]) + (" …" if len(excerpt) > 220 else "")
+    if not verify:
+        return f"{locator} [stored_excerpt] · {preview}", True
+    try:
+        path = source_for(sources, name).locate(relative)
+        current = read_excerpt(path, int(first), int(last or first))
+    except (OSError, UnicodeError, SourceError):
+        return f"{locator} [verified_excerpt] [source_unavailable] · {preview}", True
+    if current != excerpt:
+        return f"{locator} → {path}:{first} [verified_excerpt] [source_anchor_changed] · {preview}", True
+    return f"{locator} → {path}:{first} [verified] · {preview}", True
+
+
+def describe_evidence(locator, sources, verify, excerpt=None):
+    if " (excerpt-sha256=" in locator:
+        return describe_excerpt(locator, sources, verify, excerpt)
     if not locator.startswith("@"):
         return (f"{locator} [legacy_unchecked]" if verify else locator), not verify
     match = LOCATOR.fullmatch(locator)

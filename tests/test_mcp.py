@@ -45,14 +45,16 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 tools = {item.name: item for item in (await session.list_tools()).tools}
-                self.assertEqual(set(tools), {"cairn_brief", "cairn_find", "cairn_record"})
+                self.assertEqual(set(tools), {"cairn_brief", "cairn_find", "cairn_pin", "cairn_record"})
                 self.assertTrue(tools["cairn_brief"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_find"].annotations.readOnlyHint)
                 self.assertIn("exit_code", tools["cairn_record"].outputSchema["properties"])
                 found = await self.tool(session, "find", query="évidence", source="lab", pin=True)
-                locator = f"@lab/notes/source.md#L2 (sha256={sha256(sample).hexdigest()})"
+                digest = sha256("évidence originale".encode()).hexdigest()
+                locator = f"@lab/notes/source.md#L2 (excerpt-sha256={digest})"
                 self.assertIn(locator, found)
-                created = await self.tool(session, "record", issue="R-01", title="évidence", status="active",
+                self.assertEqual(locator, (await self.tool(session, "pin", source="lab", path="notes/source.md", lines=2)).strip())
+                created = await self.tool(session, "record", issue="R-01", create=True, title="évidence", status="active",
                                           target="sample", judgment="观察", evidence=[locator])
                 self.assertIn("R-01@1", created)
                 self.assertIn("R-01 [active]", await self.tool(session, "brief"))
@@ -75,8 +77,11 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("## 标签", await self.tool(session, "brief", issue="R-01"))
                 await self.tool(session, "record", feedback_for="R-01", title="反馈", text="复现与期望")
                 self.assertIn("F-01 [open]", await self.tool(session, "brief", feedback=True))
+                await self.tool(session, "record", issue="R-02", create=True, title="legacy", target="sample",
+                                judgment="legacy reference", evidence=[f"@lab/notes/source.md#L2 (sha256={sha256(sample).hexdigest()})"])
                 (notes / "source.md").write_bytes(sample + b"changed")
-                failed = await session.call_tool("cairn_brief", {"issue": "R-01", "check_evidence": True})
+                self.assertIn("[verified]", await self.tool(session, "brief", issue="R-01", check_evidence=True))
+                failed = await session.call_tool("cairn_brief", {"issue": "R-02", "check_evidence": True})
                 self.assertTrue(failed.isError, failed)
                 self.assertEqual(failed.structuredContent["exit_code"], 1)
                 self.assertIn("[hash_mismatch]", failed.structuredContent["stdout"])
@@ -86,7 +91,7 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
         async with stdio_client(self.server_params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
-                await self.tool(session, "record", issue="R-01", title="--help", text="--root=unrelated")
+                await self.tool(session, "record", issue="R-01", create=True, title="--help", text="--root=unrelated")
                 found = await self.tool(session, "find", query="--root=unrelated")
                 self.assertIn("R-01@1", found)
                 await self.tool(session, "record", issue="R-01", expect="R-01@1", next="继续")
@@ -103,6 +108,43 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(message, result.structuredContent["stderr"])
                     self.assertIn(message, result.content[0].text)
                 self.assertIn("读到 R-01@2", await self.tool(session, "brief", issue="R-01"))
+
+    async def test_multi_project_queue_and_write_isolation(self):
+        config = self.root / "projects.json"
+        config.write_text(json.dumps({"alpha": "checkout a", "beta": "checkout b"}), encoding="utf-8")
+        for directory in ("checkout a", "checkout b"):
+            (self.root / directory).mkdir()
+        params = StdioServerParameters(command=sys.executable, args=["-I", str(SCRIPT), "--projects-config", str(config)])
+        async with stdio_client(params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                for project in ("alpha", "beta"):
+                    created = await self.tool(session, "record", project=project, create=True, title=f"{project} title")
+                    self.assertIn(f"{project}/R-01@1", created)
+                queue = await self.tool(session, "brief")
+                self.assertIn("## alpha\nalpha/R-01 [open]", queue)
+                self.assertIn("## beta\nbeta/R-01 [open]", queue)
+                checks = (
+                    ({"issue": "R-01", "expect": "alpha/R-01@1", "next": "no project"}, "请选择"),
+                    ({"project": "gamma", "issue": "R-01", "next": "unknown project"}, "请选择"),
+                    ({"project": "beta", "issue": "R-01", "expect": "alpha/R-01@1", "next": "wrong project"}, "不匹配"),
+                    ({"project": "beta", "issue": "R-01", "next": "no revision"}, "需要 expect"),
+                )
+                for args, expected in checks:
+                    result = await session.call_tool("cairn_record", args)
+                    self.assertTrue(result.isError, result)
+                    self.assertIn(expected, result.structuredContent["stderr"])
+                detail = await session.call_tool("cairn_brief", {"project": "beta", "issue": "beta/R-01"})
+                self.assertFalse(detail.isError)
+                self.assertEqual(detail.structuredContent["project"], "beta")
+                self.assertIn("读到 beta/R-01@1", detail.structuredContent["stdout"])
+                renamed = await self.tool(session, "record", project="alpha", issue="R-01",
+                                          expect="alpha/R-01@1", rename="alpha new title")
+                self.assertIn("alpha/R-01@2", renamed)
+                matches = await self.tool(session, "find", project="alpha", query="alpha new title")
+                self.assertIn("alpha/R-01@2", matches)
+                self.assertNotIn("alpha new title", await self.tool(session, "brief", project="beta", issue="R-01"))
+                self.assertFalse((self.root / "checkout b/research/R-01/000002.md").exists())
 
 
 if __name__ == "__main__":
