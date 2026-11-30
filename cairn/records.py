@@ -1,9 +1,10 @@
 """Validation and write logic for Cairn journal records."""
 
+from datetime import datetime
 from pathlib import Path
 
 from cairn.errors import JournalError
-from cairn.models import PREFIX_RE, current_target
+from cairn.models import PREFIX_RE, Entry, current_target, effective_relations
 from cairn.sources import capture_excerpts
 from cairn.store import (
     append_entry,
@@ -48,6 +49,50 @@ def _validate_relation_target(root: Path, self_issue: str | None, target_issue: 
         raise JournalError(f"{flag} 不能指向当前 Issue 自身（{target_issue}）。")
     if not read_issue(root, target_issue):
         raise JournalError(f"{flag} 引用的 Issue {target_issue} 不存在。")
+
+
+def _reject_relation_cycle(root: Path, self_issue: str | None, target_issue: str, key: str, flag: str) -> None:
+    """Refuse a duplicate/supersede edge whose chain from the target leads back to this Issue."""
+    if not self_issue:
+        return
+    chain = [target_issue]
+    current = target_issue
+    while True:
+        following = effective_relations(read_issue(root, current))[key]
+        if following is None or following in chain:
+            return
+        chain.append(following)
+        if following == self_issue:
+            path = " → ".join([self_issue, *chain])
+            raise JournalError(
+                f"{flag} 会形成循环：{path}。先在 {chain[-2]} 上用 --clear-relation {key} 清除旧关系"
+                f"（需要它的 --expect），再提交本条。"
+            )
+        current = following
+
+
+def _validate_clear_relation(entries: list[Entry], args, clear: list[str]) -> None:
+    current = effective_relations(entries)
+    for key in clear:
+        if not current[key]:
+            raise JournalError(f"当前没有生效的 {key}，无需清除。")
+    if "duplicate_of" in clear and getattr(args, "duplicate_of", None):
+        raise JournalError("改重复指向直接传新的 --duplicate-of；清除和设置不能同时提交。")
+    if "superseded_by" in clear and getattr(args, "superseded_by", None):
+        raise JournalError("改取代指向直接传新的 --superseded-by；清除和设置不能同时提交。")
+    if "blocked_by" in clear and getattr(args, "unblock", None):
+        raise JournalError("--clear-relation blocked_by 已清空全部阻塞，不需要再加 --unblock。")
+
+
+def _auto_snapshot_name(entries: list[Entry]) -> str:
+    return f"auto-{datetime.now().astimezone():%Y-%m-%d}-v{len(entries)}"
+
+
+def _snapshot_hint(project_id: str | None, status: str, ref: str) -> None:
+    print(
+        f"提示：已切到 {status}。交接前建议保存快照：record --snapshot --expect {display_ref(project_id, ref)}"
+        "（MCP 传 snapshot=true，省略名称会自动命名）。"
+    )
 
 
 def _build_value_payload(args) -> dict[str, str]:
@@ -158,13 +203,14 @@ def record(args) -> None:
     superseded_by = getattr(args, "superseded_by", None)
     blocked_by = _unique_preserve(getattr(args, "blocked_by", []) or [])
     unblock = _unique_preserve(getattr(args, "unblock", []) or [])
-    has_relation_args = bool(duplicate_of or superseded_by or blocked_by or unblock)
+    clear_relation = _unique_preserve(getattr(args, "clear_relation", []) or [])
+    has_relation_args = bool(duplicate_of or superseded_by or blocked_by or unblock or clear_relation)
     has_verify_args = bool(
         getattr(args, "verify", None) or getattr(args, "checked", None) or getattr(args, "unchecked", None)
     )
     value_payload = _build_value_payload(args)
 
-    is_operation = bool(args.rename or args.snapshot or args.tag or args.undo)
+    is_operation = bool(args.rename or args.snapshot is not None or args.tag or args.undo)
     if is_operation and (
         note_fields or args.note is not None or args.text or args.evidence or args.ref
         or has_relation_args or has_verify_args or value_payload
@@ -178,16 +224,20 @@ def record(args) -> None:
     if args.rename:
         append_entry(args.root, args.issue, entries, {"kind": "note", "title": args.rename}, project_id=project_id)
         return
-    if args.snapshot:
-        if any(entry.kind == "snapshot" and entry.data["name"] == args.snapshot for entry in entries):
-            raise JournalError(f"快照 {args.snapshot!r} 已存在。")
+    if args.snapshot is not None:
+        # `--snapshot` without a value parses to True and gets an automatic name.
+        name = _auto_snapshot_name(entries) if args.snapshot is True else args.snapshot
+        if any(entry.kind == "snapshot" and entry.data["name"] == name for entry in entries):
+            raise JournalError(f"快照 {name!r} 已存在。")
         append_entry(
             args.root,
             args.issue,
             entries,
-            {"kind": "snapshot", "name": args.snapshot, "refs": snapshot_refs(entries)},
+            {"kind": "snapshot", "name": name, "refs": snapshot_refs(entries)},
             project_id=project_id,
         )
+        if args.snapshot is True:
+            print(f"快照名：{name}（brief --at {name} 可回看）")
         return
     if args.tag:
         on = args.on or args.issue
@@ -227,10 +277,16 @@ def record(args) -> None:
     if (args.judgment or args.counterexample or args.mapping) and not (args.target and args.evidence):
         raise JournalError("--judgment、--counterexample、--mapping 需要同时提供 --target 和 --evidence。")
 
+    if clear_relation:
+        if creating:
+            raise JournalError("--clear-relation 只用于已有 Issue。")
+        _validate_clear_relation(entries, args, clear_relation)
     if duplicate_of:
         _validate_relation_target(args.root, args.issue, duplicate_of, "--duplicate-of")
+        _reject_relation_cycle(args.root, args.issue, duplicate_of, "duplicate_of", "--duplicate-of")
     if superseded_by:
         _validate_relation_target(args.root, args.issue, superseded_by, "--superseded-by")
+        _reject_relation_cycle(args.root, args.issue, superseded_by, "superseded_by", "--superseded-by")
     for dep in blocked_by:
         _validate_relation_target(args.root, args.issue, dep, "--blocked-by")
     for dep in unblock:
@@ -266,6 +322,8 @@ def record(args) -> None:
             note_fields["target"] = target
 
     data: dict = {"kind": "note", **note_fields}
+    if clear_relation:
+        data["clear_relation"] = clear_relation
     if duplicate_of:
         data["duplicate_of"] = duplicate_of
     if superseded_by:
@@ -286,8 +344,20 @@ def record(args) -> None:
     if args.ref:
         data["refs"] = _unique_preserve(args.ref)
 
+    if args.status in ("open", "active"):
+        pending = Entry("", Path(), data, note, "")
+        after = effective_relations([*entries, pending])
+        for key, flag in (("duplicate_of", "重复指向"), ("superseded_by", "被取代于")):
+            if after[key]:
+                raise JournalError(
+                    f"{args.issue or '新 Issue'} 仍有{flag} {after[key]}，不能处于 {args.status}。"
+                    f"关系已失效请在同一次提交加 --clear-relation {key}。"
+                )
+
     if not args.issue:
         auto_prefix = "F" if args.feedback_for else (prefix or "R")
-        create_auto_entry(args.root, auto_prefix, data, note, project_id=project_id)
+        _, ref = create_auto_entry(args.root, auto_prefix, data, note, project_id=project_id)
     else:
-        append_entry(args.root, args.issue, entries, data, note, project_id=project_id)
+        ref = append_entry(args.root, args.issue, entries, data, note, project_id=project_id)
+    if args.status in ("paused", "closed"):
+        _snapshot_hint(project_id, args.status, ref)

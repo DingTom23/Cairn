@@ -1,9 +1,10 @@
 """Read-only access to explicitly registered local sources."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import islice
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -17,19 +18,98 @@ EXCERPT_LOCATOR = re.compile(
 )
 
 
+GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def _check_relative(relative):
+    path = PurePosixPath(relative)
+    if path.is_absolute() or ".." in path.parts or ":" in relative or "\\" in relative:
+        raise SourceError(f"外部证据路径必须是相对路径：{relative}")
+    return path
+
+
+def _segment_regex(segment):
+    piece = ""
+    position = 0
+    while position < len(segment):
+        char = segment[position]
+        end = segment.find("]", position + 2) if char == "[" else -1
+        if char == "*":
+            piece += "[^/]*"
+        elif char == "?":
+            piece += "[^/]"
+        elif end != -1:
+            body = segment[position + 1:end]
+            negate = body.startswith("!")
+            body = re.sub(r"([\\^])", r"\\\1", body[1:] if negate else body)
+            piece += "[" + ("^" if negate else "") + body + "]"
+            position = end
+        else:
+            piece += re.escape(char)
+        position += 1
+    return piece
+
+
+def _compile_glob(pattern):
+    """Translate a POSIX glob (`*`, `?`, `[...]`, `**`) into a full-match regex over relative paths."""
+    segments = PurePosixPath(pattern).parts
+    regex = ""
+    for index, segment in enumerate(segments):
+        last = index == len(segments) - 1
+        if segment == "**":
+            regex += ".*" if last else "(?:[^/]+/)*"
+        else:
+            regex += _segment_regex(segment) + ("" if last else "/")
+    return re.compile(regex, re.IGNORECASE if os.name == "nt" else 0)
+
+
 @dataclass
 class Source:
     root: Path
     paths: list
+    patterns: list = field(default_factory=list)
+    excludes: list = field(default_factory=list)
+
+    def _relative(self, actual):
+        return actual.relative_to(self.root).as_posix()
+
+    def allows(self, actual):
+        if not actual.is_relative_to(self.root):
+            return False
+        relative = self._relative(actual)
+        if any(regex.fullmatch(relative) for _, regex in self.excludes):
+            return False
+        if any(actual.is_relative_to(p) for p in self.paths):
+            return True
+        return any(regex.fullmatch(relative) for _, regex in self.patterns)
 
     def locate(self, relative):
-        path = PurePosixPath(relative)
-        if path.is_absolute() or ".." in path.parts or ":" in relative or "\\" in relative:
-            raise SourceError(f"外部证据路径必须是相对路径：{relative}")
+        path = _check_relative(relative)
         actual = (self.root / path).resolve()
-        if not actual.is_relative_to(self.root) or not any(actual.is_relative_to(p) for p in self.paths):
+        if not self.allows(actual):
             raise SourceError(f"路径不在来源的允许范围内：{relative}")
         return actual
+
+    def candidates(self):
+        """Yield `(entry, path)` for every configured file, directory, or glob match."""
+        for path in self.paths:
+            yield path, path
+        for pattern, _ in self.patterns:
+            for match in sorted(self.root.glob(pattern)):
+                yield pattern, match
+
+
+def _pattern_list(name, entry, key):
+    values = entry.get(key, [])
+    if not isinstance(values, list):
+        raise SourceError(f"{name} 的 {key} 需要是列表。")
+    compiled = []
+    for value in values:
+        if not isinstance(value, str) or not PurePosixPath(value).parts:
+            raise SourceError(f"{name} 的 {key} 需要具体的文件、目录或 glob。")
+        _check_relative(value)
+        compiled.append((value, _compile_glob(value)))
+    return compiled
 
 
 def load_sources(project):
@@ -50,12 +130,17 @@ def load_sources(project):
         if not isinstance(path, str) or not path or not isinstance(paths, list) or not paths:
             raise SourceError(f"{name} 需要 root 与非空 paths。")
         root = (project / path).resolve()
-        allowed = []
+        allowed, patterns = [], []
         for relative in paths:
             if not isinstance(relative, str) or not PurePosixPath(relative).parts:
-                raise SourceError(f"{name} 的 paths 需要具体文件或目录。")
-            allowed.append(Source(root, [root]).locate(relative))
-        sources[name] = Source(root, allowed)
+                raise SourceError(f"{name} 的 paths 需要具体文件、目录或 glob。")
+            if GLOB_CHARS.search(relative):
+                _check_relative(relative)
+                patterns.append((relative, _compile_glob(relative)))
+            else:
+                allowed.append(Source(root, [root]).locate(relative))
+        excludes = _pattern_list(name, entry, "exclude")
+        sources[name] = Source(root, allowed, patterns, excludes)
     return sources
 
 
@@ -120,16 +205,19 @@ def find_notes(project, name, query, limit, *, pin=False):
     seen = set()
     shown = 0
     incomplete = False
-    for path in source.paths:
+    for _, path in source.candidates():
         if not path.exists():
             print(f"[missing] {path}", file=sys.stderr)
             incomplete = True
             continue
         paths = sorted(path.rglob("*.md")) if path.is_dir() else [path]
         for note in paths:
-            if note in seen or note.suffix.lower() != ".md":
+            if note in seen or note.suffix.lower() != ".md" or not note.is_file():
                 continue
             seen.add(note)
+            actual = note.resolve()
+            if actual.is_relative_to(source.root) and not source.allows(actual):
+                continue  # excluded by `exclude`; paths escaping the root still fail in locate()
             relative = note.relative_to(source.root).as_posix()
             try:
                 actual = source.locate(relative)
@@ -179,7 +267,8 @@ def describe_evidence(locator, sources, verify, excerpt=None):
     if " (excerpt-sha256=" in locator:
         return describe_excerpt(locator, sources, verify, excerpt)
     if not locator.startswith("@"):
-        return (f"{locator} [legacy_unchecked]" if verify else locator), not verify
+        # Free-form legacy locators cannot be checked; report them as unknown rather than failed.
+        return (f"{locator} [legacy_unchecked]", None) if verify else (locator, True)
     match = LOCATOR.fullmatch(locator)
     if not match:
         return f"{locator} [invalid_locator]", False

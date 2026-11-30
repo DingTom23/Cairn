@@ -43,21 +43,29 @@ python -I research.py brief --feedback
 - 新建用 `--create --title`，省略 Issue ID 会自动分配 `R-*`（或通过 `--prefix UPX0` 分配 `UPX0-*`）编号，并在并发碰撞时自动顺延重试。新建时会检查与现有全状态 Issue 的标题相似度，命中疑似重复时拒绝创建；确认非重复可用 `--force` 放行。
 - 改名用 `record <ID> --rename '新标题' --expect <当前版本>` 单独提交；普通追加拒绝 `--title`。
 - **一等跨 Issue 关系**：`--duplicate-of`（别名 `--duplicate`）、`--superseded-by`、`--blocked-by`、`--unblock`。`brief` 展示正向与反向关系，`list`/`brief` 队列显示 `[dup→X]`、`[sup→X]`、`[blocked:X]` 徽章。
+- **清除误标关系**：`--clear-relation duplicate_of|superseded_by|blocked_by`（可重复，`blocked_by` 清空全部阻塞）。重复/取代指向若会形成环（A→B→A）则拒绝写入，并提示先清除对方的旧关系。仍挂着重复或取代关系的 Issue 不能切回 `open`/`active`，需要在同一次提交里清除：
+
+  ```powershell
+  python -I research.py record R-02 --expect R-02@2 --status open --clear-relation duplicate_of --text '关系方向反了，本单才是正主'
+  ```
 - **独立验收记录**：`--verify confirmed|partial|rejected` 配合 `--checked`（或 `--evidence`）与 `--unchecked`。`partial` 必填 `--unchecked` 说明未验残余；`rejected` 须用 `--unchecked`、`--counterexample` 或正文说明驳回理由。
 - **轻量化价值评估**：区分假设重要性（`--hypothesis-value high|medium|low`）、预估重要性（`--expected-value high|medium|low`）、结论重要性（`--finding-value high|medium|low|negative-gold`）与信息增益（`--info-gain`）。结案或后续复用时可单独追加价值评估以动态修订结论价值。
 
 ## 搜索和固定证据
 
-在 `research/sources.json` 登记只读来源。下面的配置允许搜索项目内 `notes/` 中的 Markdown，也允许在 `--evidence` 中指向该目录内的其他文件。`root` 可以是绝对路径或相对项目根目录。
+在 `research/sources.json` 登记只读来源。`paths` 的每一项可以是文件、目录或 glob（`*`、`?`、`[...]`、跨目录的 `**`）；可选的 `exclude` 用同样的写法排除子集。下面的配置允许搜索 `notes/` 下任意层级的 Markdown（新笔记无需逐个登记），但不包括 `notes/archive/`。`root` 可以是绝对路径或相对项目根目录；所有路径都限制在 `root` 内，含 `..` 或绝对路径的条目会被拒绝。
 
 ```json
 {
   "lab": {
     "root": ".",
-    "paths": ["notes"]
+    "paths": ["notes/**/*.md"],
+    "exclude": ["notes/archive/**"]
   }
 }
 ```
+
+含 `*`、`?` 或 `[` 的条目按 glob 处理；Windows 上匹配不区分大小写。
 
 ```powershell
 python -I research.py find '排序规则' --source lab --pin --limit 5
@@ -66,12 +74,13 @@ python -I research.py brief R-01 --check-evidence
 ```
 
 - `find --source --pin` 固定命中行，直接 `pin <文件> <行号或区间> --source <来源>` 固定指定行。将返回的完整 `@lab/notes/exports.md#L12-L14 (excerpt-sha256=...)` 用引号括起来传给 `record --evidence`。写入时核对片段摘要，并把原文复制到 Issue 记录中。行不存在、超出来源范围或 pin 后片段变化时拒绝写入。
-- `brief --check-evidence` 校验当前 Brief 展示的证据。`verified` 表示存档片段与当前原文仍一致。`verified_excerpt` 表示存档片段的摘要有效，另有 `source_anchor_changed` 或 `source_unavailable` 标明当前原文锚点的状态。片段缺失或损坏时返回非零。结论仍应按证据内容复核。
+- `brief --check-evidence` 校验当前 Brief 展示的证据。`verified` 表示存档片段与当前原文仍一致。`verified_excerpt` 表示存档片段的摘要有效，另有 `source_anchor_changed` 或 `source_unavailable` 标明当前原文锚点的状态。末尾的「证据核验」一节汇总通过、未通过（按标记计数）和无法核验（旧格式自由文本定位器 `legacy_unchecked`）的条数。证据有问题不会让命令失败，Brief 照常退出 0；需要机器判定时加 `--strict`，有未通过项时以非零退出（`legacy_unchecked` 不算未通过）。结论仍应按证据内容复核。
 
 ## 交接快照与标签
 
 ```powershell
 python -I research.py record R-01 --expect R-01@2 --snapshot before-scan
+python -I research.py record R-01 --expect R-01@3 --snapshot
 python -I research.py brief R-01 --since before-scan
 python -I research.py brief R-01 --at before-scan
 python -I research.py record R-01 --expect R-01@3 --tag needs-recheck --on R-01@2 --chain
@@ -79,7 +88,11 @@ python -I research.py record R-01 --expect R-01@4 --tag needs-recheck --on R-01@
 python -I research.py record R-01 --expect R-01@5 --undo '<整链打标返回的操作 ID>' --reason '撤回此次批量选择'
 ```
 
-`--snapshot` 保存当时的记录引用和 SHA-256，散列按 LF 计算。`brief` 默认比较最新快照，汇总此后登记的目标、判断、反例、对象映射、关系、验收、价值与下一步变化。`--at` 读快照当时的视图。
+`--snapshot` 保存当时的记录引用和 SHA-256，散列按 LF 计算。省略名称时自动命名为 `auto-<日期>-v<版本>` 并打印出来（MCP 传 `snapshot=true`）。`brief` 默认比较最新快照，汇总此后登记的目标、判断、反例、对象映射、关系、验收、价值与下一步变化。`--at` 读快照当时的视图。
+
+为了让快照真正被用上：自上次快照（或建单）起累计 5 条以上记录时，`brief` 顶部会提示保存；没有快照时末尾给出带当前版本的保存命令；`record --status paused/closed` 写入后也会提示随手保存快照。
+
+`brief` 保持一页纸：当前判断和下一步只显示最新 1 条，反例、弯路各 3 条，对象映射 2 条，其他目标 3 条；被折叠的条数会写明，并提示用 `find <关键词> --issue <ID>` 或 `--at <快照>` 翻历史。状态说明超过 20 行时截断，并给出记录文件路径。
 
 ## 本地 MCP
 
@@ -95,10 +108,10 @@ macOS 或 Linux 的虚拟环境解释器路径为 `.venv/bin/python`。
 | 工具 | 入参示例 | 行为 |
 | --- | --- | --- |
 | `cairn_list` | `{"status":"all"}` | 全量枚举已有 Issue（ID、状态、标题与徽章），默认不截断。 |
-| `cairn_brief` | `{"issue":"R-01","check_evidence":true}` | 读 Issue 或快照，省略 `issue` 读按价值排序的工作队列。 |
+| `cairn_brief` | `{"issue":"R-01","check_evidence":true}` | 读 Issue 或快照，省略 `issue` 读按价值排序的工作队列。`check_evidence` 只标注不报错，加 `strict` 才在证据未通过时返回错误。 |
 | `cairn_find` | `{"query":"排序规则","source":"lab","pin":true}` | 搜本地记录或已登记的只读来源。 |
 | `cairn_pin` | `{"source":"lab","path":"notes/exports.md","lines":"12-14"}` | 按文件与行号生成片段定位器。 |
-| `cairn_record` | `{"issue":"R-01","expect":"R-01@2","next":"比较第二批样本"}` | 创建或追加记录、快照、打标、撤回和反馈。支持 `prefix`/`force`、`duplicate_of`/`superseded_by`/`blocked_by`/`unblock`、`verify`/`checked`/`unchecked` 以及价值字段。 |
+| `cairn_record` | `{"issue":"R-01","expect":"R-01@2","next":"比较第二批样本"}` | 创建或追加记录、快照、打标、撤回和反馈。支持 `prefix`/`force`、`duplicate_of`/`superseded_by`/`blocked_by`/`unblock`/`clear_relation`、`verify`/`checked`/`unchecked` 以及价值字段。`snapshot=true` 自动命名快照。 |
 
 ### 同一会话管理多个本地仓库
 

@@ -173,7 +173,10 @@ class ResearchCLI(unittest.TestCase):
         self.assertIn(normcase(str(relocated)), normcase(self.run_cli("brief", "R-02", "--check-evidence")))
         (relocated / evidence.name).write_bytes(content + b"changed")
         self.assertIn("[verified]", self.run_cli("brief", "R-02", "--check-evidence"))
-        self.assertIn("[hash_mismatch]", self.run_cli("brief", "R-03", "--check-evidence", code=1, output="stdout"))
+        mismatch = self.run_cli("brief", "R-03", "--check-evidence")
+        self.assertIn("[hash_mismatch]", mismatch)
+        self.assertIn("未通过：[hash_mismatch] ×1", mismatch)
+        self.assertIn("[hash_mismatch]", self.run_cli("brief", "R-03", "--check-evidence", "--strict", code=1, output="stdout"))
         (relocated / evidence.name).write_bytes(b"prefix\n" + content)
         moved = self.run_cli("brief", "R-02", "--check-evidence")
         self.assertIn("[verified_excerpt] [source_anchor_changed]", moved)
@@ -183,10 +186,11 @@ class ResearchCLI(unittest.TestCase):
         self.assertFalse((self.root / "research/R-04").exists())
         (relocated / evidence.name).unlink()
         self.assertIn("[verified_excerpt] [source_unavailable]", self.run_cli("brief", "R-02", "--check-evidence"))
-        self.assertIn("[missing]", self.run_cli("brief", "R-03", "--check-evidence", code=1, output="stdout"))
+        self.assertIn("[missing]", self.run_cli("brief", "R-03", "--check-evidence", "--strict", code=1, output="stdout"))
         archived = self.root / "research/R-02/000001.md"
         archived.write_text(archived.read_text(encoding="utf-8").replace("特殊版本", "错误内容"), encoding="utf-8")
-        self.assertIn("[excerpt_mismatch]", self.run_cli("brief", "R-02", "--check-evidence", code=1, output="stdout"))
+        self.assertIn("未通过：[excerpt_mismatch] ×1", self.run_cli("brief", "R-02", "--check-evidence"))
+        self.assertIn("需要与 --check-evidence 一起使用", self.run_cli("brief", "R-02", "--strict", code=1))
 
 
 if __name__ == "__main__":

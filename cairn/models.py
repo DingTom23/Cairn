@@ -12,6 +12,7 @@ VERIFICATION_VERDICTS = ("confirmed", "partial", "rejected")
 VALUE_LEVELS = ("high", "medium", "low")
 FINDING_VALUES = ("high", "medium", "low", "negative-gold")
 VALUE_ORDER = {"high": 0, "medium": 1, None: 2, "low": 3}
+CLEARABLE_RELATIONS = ("duplicate_of", "superseded_by", "blocked_by")
 
 
 @dataclass
@@ -72,6 +73,13 @@ def effective_relations(entries: list[Entry]) -> dict:
     for entry in entries:
         if entry.kind != "note":
             continue
+        cleared = entry.data.get("clear_relation", [])
+        if "duplicate_of" in cleared:
+            duplicate_of = None
+        if "superseded_by" in cleared:
+            superseded_by = None
+        if "blocked_by" in cleared:
+            blocked_by = []
         if "duplicate_of" in entry.data:
             duplicate_of = entry.data["duplicate_of"]
         if "superseded_by" in entry.data:

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -194,6 +195,122 @@ class CairnFeaturesTests(unittest.TestCase):
         self.assertIn("预估重要性：low", detail)
         self.assertIn("结论重要性：negative-gold", detail)
         self.assertIn("[find:negative-gold]", self.run_cli("list"))
+
+    def test_clear_relation_cycle_guard_and_reopen(self):
+        # F-04: a mistaken duplicate_of must be clearable, and reversing it must not form a cycle.
+        self.run_cli("record", "R-01", "--create", "--title", "早期占位单")
+        self.run_cli("record", "R-02", "--create", "--title", "完整战线单")
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--status", "closed", "--duplicate-of", "R-01")
+        self.assertIn("R-02 [closed] 完整战线单 [dup→R-01]", self.run_cli("list"))
+
+        cycle = self.run_cli("record", "R-01", "--expect", "R-01@1", "--status", "closed", "--duplicate-of", "R-02", code=1)
+        self.assertIn("循环", cycle)
+        self.assertIn("--clear-relation duplicate_of", cycle)
+
+        reopen = self.run_cli("record", "R-02", "--expect", "R-02@2", "--status", "open", "--text", "重开", code=1)
+        self.assertIn("--clear-relation duplicate_of", reopen)
+        self.assertIn("没有生效的 superseded_by", self.run_cli(
+            "record", "R-02", "--expect", "R-02@2", "--clear-relation", "superseded_by", code=1,
+        ))
+        self.assertIn("清除和设置不能同时提交", self.run_cli(
+            "record", "R-02", "--expect", "R-02@2", "--clear-relation", "duplicate_of", "--duplicate-of", "R-01", code=1,
+        ))
+
+        self.run_cli("record", "R-02", "--expect", "R-02@2", "--status", "open", "--clear-relation", "duplicate_of",
+                     "--text", "关系方向反了，本单才是正主")
+        self.run_cli("record", "R-01", "--expect", "R-01@1", "--status", "closed", "--duplicate-of", "R-02")
+        listing = self.run_cli("list")
+        self.assertIn("R-02 [open] 完整战线单 · R-02@3", listing)
+        self.assertIn("R-01 [closed] 早期占位单 [dup→R-02]", listing)
+        brief = self.run_cli("brief", "R-02")
+        self.assertNotIn("重复指向", brief)
+        self.assertIn("重复来源：`R-01` [closed]", brief)
+
+        self.run_cli("record", "R-03", "--create", "--title", "依赖甲")
+        self.run_cli("record", "R-03", "--expect", "R-03@1", "--blocked-by", "R-01", "--blocked-by", "R-02")
+        self.run_cli("record", "R-03", "--expect", "R-03@2", "--clear-relation", "blocked_by")
+        self.assertNotIn("[blocked:", self.run_cli("list", "--prefix", "R"))
+
+    def test_snapshot_default_name_and_hints(self):
+        # F-06: snapshots get an automatic name and brief/record prompt for them.
+        self.run_cli("record", "R-01", "--create", "--title", "长线战线", "--target", "build-a", "--next", "第 1 步")
+        for version in range(1, 5):
+            self.run_cli("record", "R-01", "--expect", f"R-01@{version}", "--next", f"第 {version + 1} 步")
+        brief = self.run_cli("brief", "R-01")
+        self.assertIn("提示：自建单以来已有 5 条记录未进快照", brief)
+        self.assertIn("尚未保存交接快照。交接前用 `--snapshot --expect R-01@5`", brief)
+
+        saved = self.run_cli("record", "R-01", "--expect", "R-01@5", "--snapshot")
+        self.assertIn("R-01@6", saved)
+        name = next(line for line in saved.splitlines() if line.startswith("快照名："))[4:].split("（")[0]
+        self.assertRegex(name, r"^auto-\d{4}-\d{2}-\d{2}-v5$")
+        after = self.run_cli("brief", "R-01")
+        self.assertNotIn("提示：", after)
+        self.assertIn(f"自 `{name}` 起", after)
+        self.assertIn("第 5 步", self.run_cli("brief", "R-01", "--at", name))
+
+        paused = self.run_cli("record", "R-01", "--expect", "R-01@6", "--status", "paused", "--text", "等样本")
+        self.assertIn("交接前建议保存快照：record --snapshot --expect R-01@7", paused)
+
+    def test_brief_folds_older_records_and_long_state_notes(self):
+        # F-08: hidden records are counted, and long status notes are clipped to a pointer.
+        self.run_cli("record", "R-01", "--create", "--title", "折叠测试", "--target", "b1",
+                     "--attempt", "试 1", "--attempt", "试 2", "--attempt", "试 3", "--attempt", "试 4")
+        long_note = "\n".join(f"第 {n} 行" for n in range(1, 31))
+        self.run_cli("record", "R-01", "--expect", "R-01@1", "--status", "paused", "--text", long_note)
+        brief = self.run_cli("brief", "R-01")
+        self.assertIn("第 20 行", brief)
+        self.assertNotIn("第 21 行", brief)
+        self.assertIn("共 30 行，全文见 `research/R-01/000002.md`", brief)
+        # Four attempts in one record are a single entry, so add more records to exceed the cap of 3.
+        for version in range(2, 6):
+            self.run_cli("record", "R-01", "--expect", f"R-01@{version}", "--attempt", f"再试 {version}")
+        folded = self.run_cli("brief", "R-01")
+        self.assertIn("另有 2 条更早的记录未显示", folded)
+        self.assertIn("find <关键词> --issue R-01", folded)
+
+    def test_legacy_locators_are_unchecked_not_failed(self):
+        # F-05: free-form legacy locators cannot be verified; they must not fail the brief, even with --strict.
+        self.run_cli("record", "R-01", "--create", "--title", "旧格式依据", "--target", "b1",
+                     "--judgment", "早期判断", "--evidence", "research.py:155")
+        out = self.run_cli("brief", "R-01", "--check-evidence", "--strict")
+        self.assertIn("research.py:155 [legacy_unchecked]", out)
+        self.assertIn("共 1 条：通过 0 · 未通过 0 · 无法核验 1", out)
+
+    def test_source_globs_and_excludes(self):
+        # F-07: sources.json accepts glob entries and an exclude list.
+        notes = self.root / "ext" / "notes"
+        (notes / "archive").mkdir(parents=True)
+        (notes / "deep").mkdir()
+        (notes / "new.md").write_text("关键 新笔记\n", encoding="utf-8")
+        (notes / "deep" / "nested.md").write_text("关键 嵌套\n", encoding="utf-8")
+        (notes / "archive" / "old.md").write_text("关键 归档\n", encoding="utf-8")
+        (notes / "skip.txt").write_text("关键 非 md\n", encoding="utf-8")
+        (self.root / "ext" / "outside.md").write_text("关键 根外\n", encoding="utf-8")
+        (self.root / "research").mkdir()
+        (self.root / "research" / "sources.json").write_text(json.dumps({
+            "lab": {"root": "ext", "paths": ["notes/**/*.md"], "exclude": ["notes/archive/**"]},
+        }), encoding="utf-8")
+
+        found = self.run_cli("find", "关键", "--source", "lab")
+        self.assertIn("@lab/notes/new.md#L1", found)
+        self.assertIn("@lab/notes/deep/nested.md#L1", found)
+        self.assertNotIn("archive", found)
+        self.assertNotIn("outside", found)
+        self.assertNotIn("skip.txt", found)
+
+        locator = self.run_cli("pin", "notes/deep/nested.md", "1", "--source", "lab").strip()
+        self.run_cli("record", "R-01", "--create", "--title", "引用新笔记", "--target", "b1",
+                     "--judgment", "可引用", "--evidence", locator)
+        self.assertIn("[verified]", self.run_cli("brief", "R-01", "--check-evidence", "--strict"))
+        self.assertIn("允许范围", self.run_cli("pin", "notes/archive/old.md", "1", "--source", "lab", code=1))
+        self.assertIn("允许范围", self.run_cli("pin", "outside.md", "1", "--source", "lab", code=1))
+        self.assertIn("相对路径", self.run_cli("pin", "../ext/notes/new.md", "1", "--source", "lab", code=1))
+
+        (self.root / "research" / "sources.json").write_text(json.dumps({
+            "lab": {"root": "ext", "paths": ["../**/*.md"]},
+        }), encoding="utf-8")
+        self.assertIn("相对路径", self.run_cli("find", "关键", "--source", "lab", code=1))
 
     def test_backward_compatibility_with_legacy_entries(self):
         legacy_dir = self.root / "research" / "R-09"

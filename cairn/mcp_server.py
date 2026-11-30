@@ -19,6 +19,7 @@ QUEUE_STATUS = Literal["open", "active", "paused", "closed", "all"]
 VERIFY_VERDICT = Literal["confirmed", "partial", "rejected"]
 VALUE_LEVEL = Literal["high", "medium", "low"]
 FINDING_LEVEL = Literal["high", "medium", "low", "negative-gold"]
+CLEARABLE_RELATION = Literal["duplicate_of", "superseded_by", "blocked_by"]
 TIMEOUT_SECONDS = 30
 
 INSTRUCTIONS = (
@@ -29,11 +30,12 @@ INSTRUCTIONS = (
     "3. 新建与改写：新建用 create=true 和 title（省略 issue 自动取号，可设 prefix 如 'UPX0'；"
     "如遇标题查重拦截且确认不重复再加 force=true）。修改已有 Issue（含追加、改名、snapshot、tag、undo）"
     "一律必须传入 Brief 返回的 expect=ISSUE@版本（多项目模式为 project/ISSUE@版本）；遇到版本冲突先重读 Brief。"
-    "修改标题须单独用 rename + expect。\n"
+    "修改标题须单独用 rename + expect。交接前用 snapshot=true（自动命名）或 snapshot='名称' 保存快照。\n"
     "4. 正文参数区分：内联 Markdown 正文用 text；note 仅接受项目目录内的相对文件路径（不要把正文传给 note）。\n"
     "5. 证据与结论纪律：judgment、counterexample、mapping 须同时提供 target 和 pinned evidence"
     "（用 cairn_pin 或 cairn_find(source=..., pin=true) 生成）；推进下一步时强烈建议填写 decision（哪种结果会改变什么决定）与 counterexample。\n"
     "6. 关系、验收与价值：重复/取代/阻塞用一等关系字段（duplicate_of/superseded_by/blocked_by/unblock）；"
+    "误标或失效的关系用 clear_relation 清除（重开被标重复/取代的 Issue 时须在同一次提交清除）；"
     "独立复核用 verify（confirmed/partial/rejected）配合 checked/unchecked；"
     "价值评估用 hypothesis_value/expected_value/finding_value/info_gain，避免因沉没成本在低 expected_value 方向空转。\n"
     "7. 多项目模式下读取单条 Issue、search、pin、record 都要传 project。"
@@ -200,16 +202,21 @@ def create_server(root: Path, projects=None):
         since: str | None = None,
         at: str | None = None,
         check_evidence: bool = False,
+        strict: bool = False,
         feedback: bool = False,
         status: QUEUE_STATUS | None = None,
         limit: int = 8,
     ) -> ToolResult:
-        """Read an Issue or its snapshot. Omit issue to list the prioritized work queue."""
+        """Read an Issue or its snapshot. Omit issue to list the prioritized work queue.
+
+        check_evidence marks each locator and appends a summary without failing the call;
+        add strict=true to make evidence problems return an error.
+        """
         options = {
-            "since": since, "at": at, "check_evidence": check_evidence,
+            "since": since, "at": at, "check_evidence": check_evidence, "strict": strict,
             "feedback": feedback, "status": status, "limit": limit,
         }
-        if projects is not None and project is None and issue is None and not (since or at or check_evidence):
+        if projects is not None and project is None and issue is None and not (since or at or check_evidence or strict):
             return await fan_out("brief", options)
         return await invoke("brief", options, issue, project)
 
@@ -281,6 +288,7 @@ def create_server(root: Path, projects=None):
         superseded_by: str | None = None,
         blocked_by: list[str] | None = None,
         unblock: list[str] | None = None,
+        clear_relation: list[CLEARABLE_RELATION] | None = None,
         verify: VERIFY_VERDICT | None = None,
         checked: list[str] | None = None,
         unchecked: str | None = None,
@@ -288,7 +296,7 @@ def create_server(root: Path, projects=None):
         expected_value: VALUE_LEVEL | None = None,
         finding_value: FINDING_LEVEL | None = None,
         info_gain: str | None = None,
-        snapshot: str | None = None,
+        snapshot: bool | str | None = None,
         tag: str | None = None,
         undo: str | None = None,
         on: str | None = None,
@@ -300,6 +308,7 @@ def create_server(root: Path, projects=None):
         Create with create=true and title (omit issue to auto-allocate R-* or <prefix>-*, or pass feedback_for for F-*).
         ALL modifications to existing Issues require expect=ISSUE@revision (or project/ISSUE@revision).
         text is inline Markdown; note is strictly a project-relative file path.
+        snapshot=true saves a snapshot with an automatic name; clear_relation removes a stale relation.
         """
         return await invoke("record", {
             "create": create, "prefix": prefix, "force": force,
@@ -309,7 +318,7 @@ def create_server(root: Path, projects=None):
             "attempt": attempt, "next": next, "decision": decision, "mapping": mapping,
             "evidence": evidence, "ref": ref,
             "duplicate_of": duplicate_of, "superseded_by": superseded_by,
-            "blocked_by": blocked_by, "unblock": unblock,
+            "blocked_by": blocked_by, "unblock": unblock, "clear_relation": clear_relation,
             "verify": verify, "checked": checked, "unchecked": unchecked,
             "hypothesis_value": hypothesis_value, "expected_value": expected_value,
             "finding_value": finding_value, "info_gain": info_gain,

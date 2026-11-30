@@ -84,11 +84,16 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                                 judgment="legacy reference", evidence=[f"@lab/notes/source.md#L2 (sha256={sha256(sample).hexdigest()})"])
                 (notes / "source.md").write_bytes(sample + b"changed")
                 self.assertIn("[verified]", await self.tool(session, "brief", issue="R-01", check_evidence=True))
-                failed = await session.call_tool("cairn_brief", {"issue": "R-02", "check_evidence": True})
+                # Evidence problems are reported in the brief, not as a failed tool call (F-05).
+                flagged = await self.tool(session, "brief", issue="R-02", check_evidence=True)
+                self.assertIn("[hash_mismatch]", flagged)
+                self.assertIn("未通过：[hash_mismatch] ×1", flagged)
+                failed = await session.call_tool("cairn_brief", {"issue": "R-02", "check_evidence": True, "strict": True})
                 self.assertTrue(failed.isError, failed)
                 self.assertEqual(failed.structuredContent["exit_code"], 1)
-                self.assertIn("[hash_mismatch]", failed.structuredContent["stdout"])
                 self.assertIn("[hash_mismatch]", failed.content[0].text)
+                auto = await self.tool(session, "record", issue="R-02", expect="R-02@1", snapshot=True)
+                self.assertIn("快照名：auto-", auto)
 
     async def test_structured_errors_and_option_boundaries(self):
         async with stdio_client(self.server_params) as (reader, writer):

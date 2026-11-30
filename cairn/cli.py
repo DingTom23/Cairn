@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 from cairn.errors import CairnError
-from cairn.models import FINDING_VALUES, STATUSES, VALUE_LEVELS, VERIFICATION_VERDICTS
+from cairn.models import CLEARABLE_RELATIONS, FINDING_VALUES, STATUSES, VALUE_LEVELS, VERIFICATION_VERDICTS
 from cairn.records import record
 from cairn.sources import pin_excerpt
 from cairn.store import read_issue
@@ -37,7 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     read.add_argument("issue", nargs="?")
     read.add_argument("--since", type=nonempty, help="比较指定快照，默认比较最近一次")
     read.add_argument("--at", type=nonempty, help="读取指定快照时的 Brief")
-    read.add_argument("--check-evidence", action="store_true", help="检查 Brief 显示的已登记外部证据")
+    read.add_argument("--check-evidence", action="store_true", help="检查 Brief 显示的已登记外部证据，结果在末尾汇总")
+    read.add_argument("--strict", action="store_true", help="配合 --check-evidence：有证据未通过时以非零退出")
     read.add_argument("--feedback", action="store_true", help="队列只列反馈工单")
     read.add_argument("--status", choices=(*STATUSES, "all"), help="过滤工作队列，默认 open 和 active")
     read.add_argument("--limit", type=positive, default=8, help="队列、变化或标签各自的展示上限")
@@ -89,6 +90,10 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--superseded-by", type=nonempty, help="标记此 Issue 已被指定 Issue 取代")
     write.add_argument("--blocked-by", type=nonempty, action="append", default=[], help="声明被指定 Issue 阻断，可重复")
     write.add_argument("--unblock", type=nonempty, action="append", default=[], help="解除指定阻塞 Issue，可重复")
+    write.add_argument(
+        "--clear-relation", choices=CLEARABLE_RELATIONS, action="append", default=[],
+        help="清除当前生效的关系（blocked_by 清空全部阻塞），可重复",
+    )
 
     # Independent verification
     write.add_argument("--verify", choices=VERIFICATION_VERDICTS, help="记录独立验收结论")
@@ -104,7 +109,10 @@ def build_parser() -> argparse.ArgumentParser:
     operation = write.add_mutually_exclusive_group()
     operation.add_argument("--create", action="store_true", help="只新建，已有 ID 会报错，省略 ID 时分配 R-* 或 <prefix>-* ID")
     operation.add_argument("--rename", type=nonempty, help="显式修改已有 Issue 的标题，需要 --expect")
-    operation.add_argument("--snapshot", type=nonempty, help="按名称保存当前引用及其 SHA-256")
+    operation.add_argument(
+        "--snapshot", type=nonempty, nargs="?", const=True,
+        help="保存当前引用及其 SHA-256；省略名称时自动命名为 auto-<日期>-v<版本>",
+    )
     operation.add_argument("--tag", type=nonempty)
     operation.add_argument("--undo", type=nonempty, help="按操作引用撤回一次打标")
     write.add_argument("--on", type=nonempty, help="标签目标，默认 Issue 本身，或指定 ISSUE@版本")
@@ -129,12 +137,14 @@ def main(argv=None) -> int:
         if args.command == "record":
             record(args)
         elif not args.issue:
-            if args.at or args.since or args.check_evidence:
-                raise CairnError("--at、--since、--check-evidence 需要指定 Issue ID。")
+            if args.at or args.since or args.check_evidence or args.strict:
+                raise CairnError("--at、--since、--check-evidence、--strict 需要指定 Issue ID。")
             queue(args)
         else:
             if args.feedback or args.status:
                 raise CairnError("--feedback 和 --status 用于工作队列，省略 Issue ID。")
+            if args.strict and not args.check_evidence:
+                raise CairnError("--strict 需要与 --check-evidence 一起使用。")
             entries = read_issue(args.root, args.issue)
             if not entries:
                 raise CairnError(f"找不到 Issue {args.issue}。")

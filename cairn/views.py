@@ -1,5 +1,7 @@
 """Read views for Cairn: brief, queue, list, and find."""
 
+from collections import Counter
+import re
 import sys
 
 from cairn.errors import JournalError, SourceError
@@ -16,6 +18,44 @@ from cairn.models import (
 )
 from cairn.sources import describe_evidence, find_notes, load_sources
 from cairn.store import display_ref, issue_ids, read_issue, reverse_relations, snapshot_index
+
+SNAPSHOT_HINT_AFTER = 5
+STATE_NOTE_LINES = 20
+_STATUS_TAG = re.compile(r" \[([a-z_]+)\]")
+
+
+def _evidence_tag(text: str) -> str:
+    tags = _STATUS_TAG.findall(text.split(" · ", 1)[0])
+    return tags[-1] if tags else "unknown"
+
+
+def _print_evidence_summary(results: list[tuple[str, bool | None]]) -> int:
+    passed = sum(1 for _, ok in results if ok)
+    failed = [text for text, ok in results if ok is False]
+    unchecked = sum(1 for _, ok in results if ok is None)
+    print("\n## 证据核验")
+    if not results:
+        print("本 Brief 未展示证据。")
+        return 0
+    print(f"共 {len(results)} 条：通过 {passed} · 未通过 {len(failed)} · 无法核验 {unchecked}")
+    if failed:
+        counts = Counter(_evidence_tag(text) for text in failed)
+        print("未通过：" + "、".join(f"[{tag}] ×{count}" for tag, count in counts.most_common()))
+    if unchecked:
+        print("无法核验的是旧格式自由文本定位器（[legacy_unchecked]），需要人工核对，或改用 pin 生成的片段定位器。")
+    return len(failed)
+
+
+def _clip_note(root, entry: Entry) -> str:
+    lines = entry.note.rstrip().splitlines()
+    if len(lines) <= STATE_NOTE_LINES:
+        return "\n".join(lines)
+    path = entry.path.relative_to(root).as_posix()
+    return "\n".join(lines[:STATE_NOTE_LINES]) + f"\n…（共 {len(lines)} 行，全文见 `{path}`）"
+
+
+def _fold_hint(hidden: int, issue: str) -> None:
+    print(f"- 另有 {hidden} 条更早的记录未显示，可用 `find <关键词> --issue {issue}` 检索，或用 `--at <快照>` 回看。")
 
 
 def scope_label(entry: Entry, target: str | None) -> str:
@@ -99,6 +139,7 @@ def _show_changes(entries: list[Entry], start: int, limit: int) -> None:
         "superseded_by": "被取代于",
         "blocked_by": "新增阻塞",
         "unblock": "解除阻塞",
+        "clear_relation": "清除关系",
     }
     changes = []
     target = current_target(entries[:start])
@@ -111,7 +152,10 @@ def _show_changes(entries: list[Entry], start: int, limit: int) -> None:
             if key in entry.data:
                 change_scope = (
                     "Issue 通用"
-                    if key in ("issue_judgment", "value", "duplicate_of", "superseded_by", "blocked_by", "unblock")
+                    if key in (
+                        "issue_judgment", "value", "duplicate_of", "superseded_by",
+                        "blocked_by", "unblock", "clear_relation",
+                    )
                     else scope or "Issue 通用"
                 )
                 formatted = _format_change_value(key, entry.data[key])
@@ -170,13 +214,20 @@ def brief(args, entries: list[Entry]) -> bool:
     elif (status == "closed" or has_judgment) and not rel["duplicate_of"] and not rel["superseded_by"]:
         ver_suffix = " · 未独立验收"
 
+    latest_ref = display_ref(project_id, entries[-1].ref)
     print(f"# {display_ref(project_id, args.issue)} {title}")
-    print(f"目标：{target or '未设定'} · {status} · 读到 {display_ref(project_id, entries[-1].ref)}{ver_suffix}")
+    print(f"目标：{target or '未设定'} · {status} · 读到 {latest_ref}{ver_suffix}")
     related = latest_field(entries, "feedback_for")
     if related:
         print(f"关联 Issue：{related}")
     if args.at:
         print(f"快照 `{args.at}`")
+    else:
+        last_snapshot = next((i for i in range(len(entries) - 1, -1, -1) if entries[i].kind == "snapshot"), None)
+        unsaved = len(entries) - (last_snapshot + 1 if last_snapshot is not None else 0)
+        if unsaved >= SNAPSHOT_HINT_AFTER:
+            origin = f"快照 `{entries[last_snapshot].data['name']}`" if last_snapshot is not None else "建单"
+            print(f"提示：自{origin}以来已有 {unsaved} 条记录未进快照，交接前建议保存快照（做法见末尾）。")
 
     if rel["duplicate_of"] or rel["superseded_by"] or rel["blocked_by"] or rev["duplicated_by"] or rev["supersedes"] or rev["unblocks"]:
         print("\n## 关联关系")
@@ -221,7 +272,7 @@ def brief(args, entries: list[Entry]) -> bool:
     state_entry = next((entry for entry in notes if "status" in entry.data), None)
     if state_entry and not (args.issue.startswith("F-") and state_entry is entries[0]):
         if state_entry.note.strip():
-            print(f"\n## 状态说明 ({state_entry.ref})\n{state_entry.note.rstrip()}")
+            print(f"\n## 状态说明 ({state_entry.ref})\n{_clip_note(args.root, state_entry)}")
         elif status in ("paused", "closed") and "issue_judgment" not in state_entry.data:
             reason = "judgment" if "judgment" in state_entry.data else "next"
             if reason in state_entry.data:
@@ -267,6 +318,8 @@ def brief(args, entries: list[Entry]) -> bool:
             print("当前范围暂无记录。")
         for entry in matching[:count]:
             _show_entry(args.root, entry, key, target, sourced, evidence)
+        if len(matching) > count:
+            _fold_hint(len(matching) - count, args.issue)
 
     history = [
         (entry, key)
@@ -279,12 +332,17 @@ def brief(args, entries: list[Entry]) -> bool:
         print("\n## 其他目标的记录")
         for entry, key in history[:3]:
             _show_entry(args.root, entry, key, target, sourced, evidence)
+        if len(history) > 3:
+            _fold_hint(len(history) - 3, args.issue)
 
     if start is not None:
         print(f"\n## 自 `{since}` 起改变判断或行动的记录")
         _show_changes(entries, start, args.limit)
     elif not args.at:
-        print("\n尚未保存交接快照。")
+        print(
+            f"\n尚未保存交接快照。交接前用 `--snapshot --expect {latest_ref}` 保存"
+            "（MCP 传 snapshot=true，省略名称自动命名）。"
+        )
 
     tags = active_tags(entries)
     if tags:
@@ -294,7 +352,11 @@ def brief(args, entries: list[Entry]) -> bool:
                 print(f"- {ref} `{label}` · {', '.join(operations)}")
         if len(tags) > args.limit:
             print("其余标签可用 find 检索。")
-    return not args.check_evidence or all(ok for _, ok in rendered.values())
+    if not args.check_evidence:
+        return True
+    failed = _print_evidence_summary(list(rendered.values()))
+    # Evidence problems are reported in the output; only --strict turns them into a non-zero exit.
+    return not (getattr(args, "strict", False) and failed)
 
 
 def queue(args) -> None:
