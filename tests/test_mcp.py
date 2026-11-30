@@ -52,17 +52,21 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(tools["cairn_list"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_find"].annotations.readOnlyHint)
                 self.assertIn("exit_code", tools["cairn_record"].outputSchema["properties"])
+                schema = tools["cairn_record"].inputSchema
+                self.assertEqual(schema["properties"]["evidence"]["type"], "array")
+                self.assertEqual(schema["properties"]["evidence"]["items"]["type"], "string")
+                self.assertNotIn("evidence", schema.get("required", []))
                 found = await self.tool(session, "find", query="évidence", source="lab", pin=True)
                 digest = sha256("évidence originale".encode()).hexdigest()
                 locator = f"@lab/notes/source.md#L2 (excerpt-sha256={digest})"
                 self.assertIn(locator, found)
                 self.assertEqual(locator, (await self.tool(session, "pin", source="lab", path="notes/source.md", lines=2)).strip())
                 created = await self.tool(session, "record", issue="R-01", create=True, title="évidence", status="active",
-                                          target="sample", judgment="观察", evidence=[locator])
+                                          target="sample", judgment="观察", evidence=locator)
                 self.assertIn("R-01@1", created)
                 self.assertIn("R-01 [active]", await self.tool(session, "brief"))
                 self.assertIn("[verified]", await self.tool(session, "brief", issue="R-01", check_evidence=True))
-                await self.tool(session, "record", issue="R-01", expect="R-01@1", snapshot="before")
+                await self.tool(session, "record", issue="R-01", expect="R-01@1", snapshot="before", evidence=None)
                 await self.tool(session, "record", issue="R-01", expect="R-01@2", attempt=["一", "二"],
                                 ref=["R-01@1"], note="notes/source.md")
                 before = await self.tool(session, "brief", issue="R-01", at="before")

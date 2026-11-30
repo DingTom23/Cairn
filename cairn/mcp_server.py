@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import BaseModel
+from pydantic import BaseModel, BeforeValidator, Field
 
 CLI = Path(__file__).resolve().parents[1] / "research.py"
 WRITE_STATUS = Literal["open", "active", "paused", "closed"]
@@ -21,6 +21,19 @@ VALUE_LEVEL = Literal["high", "medium", "low"]
 FINDING_LEVEL = Literal["high", "medium", "low", "negative-gold"]
 CLEARABLE_RELATION = Literal["duplicate_of", "superseded_by", "blocked_by"]
 TIMEOUT_SECONDS = 30
+
+
+def _normalize_evidence(value):
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else value
+
+
+EvidenceInput = Annotated[
+    list[str],
+    BeforeValidator(_normalize_evidence),
+    Field(default_factory=list, description="Evidence locators as a JSON array. A single locator string is also accepted."),
+]
 
 INSTRUCTIONS = (
     "Cairn 本机研究日志纪律：\n"
@@ -289,7 +302,7 @@ def create_server(root: Path, projects=None):
         next: str | None = None,
         decision: str | None = None,
         mapping: str | None = None,
-        evidence: list[str] | None = None,
+        evidence: EvidenceInput,
         ref: list[str] | None = None,
         recheck_of: str | None = None,
         duplicate_of: str | None = None,
