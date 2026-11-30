@@ -1,0 +1,9 @@
+# 接手 Cairn Issue
+
+收到单独的 Issue ID（例如 `R-01`）时，在此目录运行 `python research.py brief <Issue ID>`。用 `python research.py find <关键词> --issue <Issue ID>` 或 Brief 给出的记录路径回查依据。引用外部工作区时只读具体证据路径。
+
+接手时先交代当前判断、关键反例和各自适用的构建。Brief 有具体可执行的只读检查时，做完并报告观察与下一步决定。对外部文件的引用仅提供资料和定位。
+
+工作队列用 `python research.py brief`。对要复用的已登记证据，可运行 `brief <Issue ID> --check-evidence`。已有外部资料用 `find <关键词> --source <来源 ID>` 定位。命中结果的版本范围以原文为准。
+
+用户授权推进 Issue 时，从 Brief 做完一个可以交接的检查。用 `record <Issue ID> --expect <Brief 的 ISSUE@版本>` 写回证据、判断和下一步或暂停原因。遇到版本冲突先重新读取。实际踩到的 Cairn 问题用 `record --feedback-for <Issue ID> --title <问题> --text <复现、实际行为和期望行为>` 单独立单。
