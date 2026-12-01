@@ -47,7 +47,7 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 for expected_instr in ("cairn_list", "open", "active", "paused", "closed", "text", "note"):
                     self.assertIn(expected_instr, init_result.instructions)
                 tools = {item.name: item for item in (await session.list_tools()).tools}
-                self.assertEqual(set(tools), {"cairn_brief", "cairn_list", "cairn_find", "cairn_pin", "cairn_record"})
+                self.assertEqual(set(tools), {"cairn_brief", "cairn_list", "cairn_find", "cairn_pin", "cairn_record", "cairn_assets"})
                 self.assertTrue(tools["cairn_brief"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_list"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_find"].annotations.readOnlyHint)
@@ -107,6 +107,32 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 handoff = await self.tool(session, "brief", issue="R-02")
                 self.assertIn("读到 R-02@4 · 待复核", handoff)
                 self.assertIn("find --downstream R-02@1", handoff)
+
+    async def test_asset_intake_and_brief_over_stdio(self):
+        (self.root / "research").mkdir()
+        (self.root / "catalog.csv").write_text("name,module\n", encoding="utf-8")
+        (self.root / "research" / "assets.json").write_text(json.dumps({"assets": [
+            {"ref": "ASSET-NAMES@1", "purpose": "UI 名称查询", "entry": "catalog.csv",
+             "usage": "按名称检索", "applies_to": ["build-a"]},
+        ]}), encoding="utf-8")
+        async with stdio_client(self.server_params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                listing = await self.tool(session, "assets", query="名称", target="build-a")
+                self.assertIn("ASSET-NAMES@1", listing)
+                self.assertIn("目标匹配", listing)
+                blocked = await session.call_tool("cairn_record", {"create": True, "title": "定位入口"})
+                self.assertTrue(blocked.isError)
+                self.assertIn("--asset-query", blocked.structuredContent["stderr"])
+                self.assertFalse((self.root / "research" / "R-01").exists())
+                created = await self.tool(session, "record", create=True, title="定位入口", target="build-a",
+                                          asset_query="名称", assets=[{"ref": "ASSET-NAMES@1", "purpose": "查字段=显示名称"}])
+                self.assertIn("R-01@1", created)
+        async with stdio_client(self.server_params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                brief = await self.tool(session, "brief", issue="R-01")
+                self.assertIn("本单用途 查字段=显示名称", brief)
 
     async def test_structured_errors_and_option_boundaries(self):
         async with stdio_client(self.server_params) as (reader, writer):

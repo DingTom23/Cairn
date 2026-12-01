@@ -3,6 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 
+from cairn.assets import build_asset_review
 from cairn.errors import JournalError
 from cairn.models import PREFIX_RE, Entry, current_judgments, current_target, effective_relations, latest_field
 from cairn.sources import capture_excerpts
@@ -219,12 +220,13 @@ def record(args) -> None:
     has_verify_args = bool(
         args.verify or args.checked or args.unchecked or args.reviewed_ref
     )
+    has_asset_args = bool(args.asset_query or args.asset or args.no_asset_reason)
     value_payload = _build_value_payload(args)
 
     is_operation = bool(args.rename or args.snapshot is not None or args.tag or args.undo)
     if is_operation and (
         note_fields or args.note is not None or args.text or args.evidence or args.ref
-        or has_relation_args or has_verify_args or value_payload
+        or has_relation_args or has_verify_args or has_asset_args or value_payload
     ):
         raise JournalError("改名、快照、打标、撤回须单独提交。")
     if (args.on or args.chain) and not args.tag:
@@ -325,6 +327,11 @@ def record(args) -> None:
     is_feedback_create = bool(args.feedback_for) or (args.issue is not None and args.issue.startswith("F-") and not entries)
     if is_feedback_create and not note.strip():
         raise JournalError("反馈工单需要 --text 或 --note，写清复现步骤、实际行为与期望行为。")
+    intake = creating and not is_feedback_create
+    asset_review = (
+        build_asset_review(args, args.target or current_target(entries), intake=intake)
+        if intake or has_asset_args else None
+    )
 
     if args.status in ("paused", "closed") and not (
         note.strip() or args.next or args.judgment or args.issue_judgment
@@ -334,7 +341,7 @@ def record(args) -> None:
 
     if not (
         note.strip() or note_fields or has_relation_args or verification_payload
-        or value_payload or args.evidence or args.ref
+        or value_payload or args.evidence or args.ref or asset_review
     ):
         raise JournalError("没有内容可记录。内联正文请用 --text，文件请用 --note <UTF-8 Markdown 文件>。")
 
@@ -360,6 +367,8 @@ def record(args) -> None:
         data["verification"] = verification_payload
     if value_payload:
         data["value"] = value_payload
+    if asset_review:
+        data["asset_review"] = asset_review
     if args.evidence:
         data["evidence"] = _unique_preserve(args.evidence)
         excerpts = capture_excerpts(args.root, data["evidence"])

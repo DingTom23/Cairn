@@ -10,4 +10,6 @@
 
 新建前先调 `list` / `cairn_list` 查全量；新建用 `create: true` 加 `title`（省略 Issue ID 可自动取号，配合 `prefix` 如 `UPX0` 可按模块分配；若标题查重提示命中且确认不重复再加 `force`）。改名用 `rename` 加 `expect` 单独提交。内联正文写 `text`，`note` 只接受项目内相对文件路径。多项目 MCP 中，读单条 Issue、搜索和写回时明确给出 `project`。已有 Issue 的 `expect` 使用 Brief 返回的 `project/ISSUE@版本`。
 
+项目有 `research/assets.json` 时，派单前查询 `cairn_assets(query, target)` 或 `python -I research.py assets <关键词> --target <构建>`。开单提交 `asset_query` 及带固定版本和本单用途的 `assets`，空清单填写 `no_asset_reason`。CLI 对应 `--asset-query`、`--asset ASSET-ID@版本=本单用途`、`--no-asset-reason`。接手先读 Brief 的资产部分，按适用构建选择，跳过相关资产时记清理由。
+
 已知证据文件和行号时用 `cairn_pin`，或 CLI 的 `pin <文件> <行号或区间> --source <来源>`。把返回的片段定位器传给 `record` 的 `evidence`。跨目标的整体裁决写 `issue_judgment`（CLI `--issue-judgment`）。跨 Issue 关系使用 `duplicate_of`、`superseded_by`、`blocked_by`、`unblock`，误标或失效的关系用 `clear_relation`（CLI `--clear-relation`）清除；独立复核使用 `verify` + `checked` + `unchecked`；价值评估使用 `hypothesis_value`、`expected_value`、`finding_value`、`info_gain`。

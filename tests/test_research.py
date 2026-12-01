@@ -330,5 +330,57 @@ class ResearchCLI(unittest.TestCase):
         self.assertIn("需要与 --check-evidence 一起使用", self.run_cli("brief", "R-02", "--strict", code=1))
 
 
+    def test_asset_review_gates_intake_and_pins_brief(self):
+        asset_file = self.root / "artifacts" / "ui-v2.csv"
+        asset_file.parent.mkdir()
+        asset_file.write_text("name,module\nSettings,Main\n", encoding="utf-8")
+        catalog = {"assets": [
+            {"ref": "ASSET-UI@1", "purpose": "UI 名称旧索引", "entry": "artifacts/ui-v1.csv",
+             "usage": "按名称查", "applies_to": ["build-a"]},
+            {"ref": "ASSET-UI@2", "purpose": "UI 名称索引", "entry": "artifacts/ui-v2.csv",
+             "usage": "按显示名称检索", "applies_to": ["build-b"], "verified_by": "R-01@1",
+             "sha256": sha256(asset_file.read_bytes()).hexdigest()},
+        ]}
+        path = self.root / "research" / "assets.json"
+        path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+        hits = self.run_cli("assets", "UI 名称", "--target", "build-b")
+        self.assertLess(hits.index("ASSET-UI@2"), hits.index("ASSET-UI@1"))
+        self.assertIn("入口当前不可用", hits)
+        create = ("record", "R-02", "--create", "--title", "定位菜单入口", "--target", "build-b")
+        self.assertIn("--asset-query", self.run_cli(*create, "--force", code=1))
+        self.assertIn("--no-asset-reason", self.run_cli(*create, "--asset-query", "UI 名称", code=1))
+        self.assertIn("找不到已登记的资产", self.run_cli(
+            *create, "--asset-query", "UI 名称", "--asset", "ASSET-UI@9=候选", code=1))
+        self.assertFalse((self.root / "research" / "R-02").exists())
+        self.run_cli(*create, "--asset-query", "UI 名称", "--asset", "ASSET-UI@2=直接查名称",
+                     "--next", "对照显示名称")
+        first = self.root / "research" / "R-02" / "000001.md"
+        review = json.loads(first.read_text(encoding="utf-8").split("---\n")[1])["asset_review"]
+        self.assertEqual(review["candidate_refs"], ["ASSET-UI@2", "ASSET-UI@1"])
+        self.assertEqual(review["assets"][0]["purpose"], "直接查名称")
+        brief = self.run_cli("brief", "R-02")
+        self.assertLess(brief.index("## 可用资产"), brief.index("## 下一步"))
+        self.assertIn("验收来源 `R-01@1`", brief)
+        self.assertIn(normcase(str(asset_file)), normcase(brief))
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--snapshot", "before")
+
+        catalog["assets"][1]["usage"] = "后来改过说明"
+        path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+        self.run_cli("record", "R-02", "--expect", "R-02@2", "--asset", "ASSET-UI@1=仅供旧版对照")
+        current = self.run_cli("brief", "R-02")
+        self.assertIn("目标未验证 · 适用构建不同", current)
+        self.assertIn("仅供旧版对照", current)
+        historical = self.run_cli("brief", "R-02", "--at", "before")
+        self.assertIn("按显示名称检索", historical)
+        self.assertNotIn("后来改过说明", historical)
+        self.assertNotIn("仅供旧版对照", historical)
+
+        self.run_cli("record", "--create", "R-03", "--title", "复核空清单", "--asset-query", "不存在的索引",
+                     "--no-asset-reason", "目录中暂无对应资产")
+        self.assertIn("目录中暂无对应资产", self.run_cli("brief", "R-03"))
+        self.run_cli("record", "--feedback-for", "R-01", "--title", "目录反馈", "--text", "记录复现")
+        self.run_cli("record", "R-01", "--expect", "R-01@1", "--text", "现有工单仍可推进")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from cairn.assets import list_assets
 from cairn.errors import CairnError
 from cairn.models import CLEARABLE_RELATIONS, FINDING_VALUES, STATUSES, VALUE_LEVELS, VERIFICATION_VERDICTS
 from cairn.records import record
@@ -25,6 +26,13 @@ def positive(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError("需要正整数。")
     return number
+
+
+def asset_choice(value: str) -> tuple[str, str]:
+    ref, _, purpose = value.partition("=")
+    if not ref.strip() or not purpose.strip():
+        raise argparse.ArgumentTypeError("资产声明格式为 ASSET-ID@版本=本单用途。")
+    return ref.strip(), purpose.strip()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -63,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--prefix", type=nonempty, help="按 ID 前缀过滤，例如 UPX0")
     listing.add_argument("--limit", type=positive, default=None, help="可选上限，默认不截断全量输出")
 
+    assets = commands.add_parser("assets", help="搜索已登记的可复用资产")
+    assets.add_argument("query", nargs="?", type=nonempty, help="关键词或资产引用，省略时列出资产")
+    assets.add_argument("--target", type=nonempty, help="优先显示适用该构建的资产")
+    assets.add_argument("--limit", type=positive, default=20)
+
     search = commands.add_parser("find", help="检索记录、Notes、引用和有效标签")
     search_mode = search.add_mutually_exclusive_group(required=True)
     search_mode.add_argument("query", nargs="?", type=nonempty)
@@ -90,6 +103,9 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--expect", type=nonempty, help="仅在 Issue 仍为此版本时提交（修改已有 Issue 必填）")
     write.add_argument("--feedback-for", type=nonempty, help="为此 Issue 创建反馈工单，可省略 F-* ID")
     write.add_argument("--target", type=nonempty, help="该条记录的具体样本或构建身份")
+    write.add_argument("--asset-query", type=nonempty, help="开单前检索资产的关键词")
+    write.add_argument("--asset", type=asset_choice, action="append", default=[], help="声明资产 ASSET-ID@版本=本单用途，可重复")
+    write.add_argument("--no-asset-reason", type=nonempty, help="空资产清单的理由")
     write.add_argument("--focus", action="store_true", help="把 Issue 的当前目标切到 --target")
     write.add_argument("--issue-judgment", type=nonempty, help="整个 Issue 的判断，不受 target 切换影响")
     write.add_argument("--judgment", type=nonempty)
@@ -161,6 +177,9 @@ def main(argv=None) -> int:
             return 0 if find(args) else 1
         if args.command == "list":
             list_issues(args)
+            return 0
+        if args.command == "assets":
+            list_assets(args)
             return 0
         if args.command == "record":
             record(args)

@@ -53,6 +53,38 @@ python -I research.py brief --feedback
 - 将 `closed` 改回 `open` 或 `active` 时，可用 `--recheck-of R-01@2` 指向要复查的记录，并用 `--text`、`--next` 等写明原因或下一项检查。Brief 显示重开交接及下游查询命令，重开前的验收移入历史区。被新判断替代的验收也显示「待复核」。MCP 使用 `reviewed_ref` 和 `recheck_of`。
 - **轻量化价值评估**：区分假设重要性（`--hypothesis-value high|medium|low`）、预估重要性（`--expected-value high|medium|low`）、结论重要性（`--finding-value high|medium|low|negative-gold`）与信息增益（`--info-gain`）。结案或后续复用时可单独追加价值评估以动态修订结论价值。
 
+## 派单前检查资产
+
+在项目的 `research/assets.json` 登记可复用的入口。新增版本时保留旧条目，使用新的 `ASSET-ID@版本`。示例配置如下。
+
+```json
+{
+  "assets": [
+    {
+      "ref": "ASSET-UI-NAMES@1",
+      "purpose": "查找界面名称及归属模块",
+      "entry": "artifacts/ui-names.csv",
+      "usage": "按显示名或内部索引检索",
+      "applies_to": ["build-a"],
+      "keywords": ["UI", "名称", "索引"],
+      "verified_by": "R-01@2"
+    }
+  ]
+}
+```
+
+`entry` 可用绝对路径或项目相对路径。`verified_by` 可省略，`applies_to` 为空时显示范围待核。需要固定实际产物时可登记 `sha256` 或 `git_commit`。Cairn 展示入口和登记内容，入口的使用由接手者决定。
+
+```powershell
+python -I research.py assets 'UI 名称' --target build-a
+python -I research.py record --create --title '定位界面入口' --target build-a --asset-query 'UI 名称' --asset 'ASSET-UI-NAMES@1=查询界面名称' --next '打开索引检索名称'
+python -I research.py record --create --title '核对另一版本的入口' --target build-b --asset-query 'UI 名称' --no-asset-reason '现有资产只验过 build-a'
+```
+
+- 项目创建 `research/assets.json` 后，新建研究 Issue 必须提交 `--asset-query`，再用 `--asset` 声明固定版本和本单用途，或用 `--no-asset-reason` 解释空清单。开单时 Cairn 执行查询并保存候选引用。仅含 `{"assets":[]}` 的目录也会启用检查。无目录的旧项目仍可照常开单，反馈工单沿用原入口。
+- `brief` 顶部展示已选资产、当前目标下的适用情况和入口。接手者可用 `record <ID> --expect <版本> --asset 'ASSET-ID@版本=本单用途'` 补充，用已有的 `--attempt` 说明实际跳过的理由。快照读取当时登记的资产版本、入口和说明。
+- MCP 用 `cairn_assets(query="UI 名称", target="build-a")` 查询。开单用 `cairn_record` 的 `asset_query`、`assets=[{"ref":"ASSET-UI-NAMES@1","purpose":"查询界面名称"}]` 或 `no_asset_reason`。多项目模式下用 `project` 指定资产目录所属项目。
+
 ## 搜索和固定证据
 
 在 `research/sources.json` 登记只读来源。`paths` 的每一项可以是文件、目录或 glob（`*`、`?`、`[...]`、跨目录的 `**`）；可选的 `exclude` 用同样的写法排除子集。下面的配置允许搜索 `notes/` 下任意层级的 Markdown（新笔记无需逐个登记），但不包括 `notes/archive/`。`root` 可以是绝对路径或相对项目根目录；所有路径都限制在 `root` 内，含 `..` 或绝对路径的条目会被拒绝。
@@ -142,6 +174,7 @@ macOS 或 Linux 的虚拟环境解释器路径为 `.venv/bin/python`。
 | `cairn_list` | `{"status":"all"}` | 全量枚举已有 Issue（ID、状态、标题与徽章），默认不截断。 |
 | `cairn_brief` | `{"issue":"R-01","check_evidence":true}` | 读 Issue 或快照，省略 `issue` 读按价值排序的工作队列。`check_evidence` 只标注不报错，加 `strict` 才在证据未通过时返回错误。 |
 | `cairn_find` | `{"query":"排序规则","source":"lab","pin":true}` 或 `{"downstream":"R-01@2"}` | 搜本地记录或已登记的只读来源，或在本项目按 `refs` 反查下游。 |
+| `cairn_assets` | `{"query":"UI 名称","target":"build-a"}` | 搜已登记的可复用资产，优先返回适用目标构建的条目。 |
 | `cairn_pin` | `{"source":"lab","path":"notes/exports.md","lines":"12-14"}` | 按文件与行号生成片段定位器。 |
 | `cairn_record` | `{"issue":"R-01","expect":"R-01@2","next":"比较第二批样本"}` | 创建或追加记录、快照、打标、撤回和反馈。支持 `prefix`/`force`、`duplicate_of`/`superseded_by`/`blocked_by`/`unblock`/`clear_relation`、`verify`/`checked`/`unchecked` 以及价值字段。`snapshot=true` 自动命名快照。 |
 
