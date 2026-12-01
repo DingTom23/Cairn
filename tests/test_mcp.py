@@ -180,6 +180,40 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("工单状态 active · 生成依据 `R-01@2`", prompt)
                 self.assertIn("派发状态 done · 接收人 reviewer-a · 资产回执 1/1", prompt)
 
+    async def test_asset_hash_checks_exact_revision_over_stdio(self):
+        (self.root / "research").mkdir()
+        entry = self.root / "index.csv"
+        entry.write_bytes(b"name,category\n")
+        digest = sha256(entry.read_bytes()).hexdigest()
+        asset = {"ref": "ASSET-INDEX@1", "purpose": "索引", "entry": entry.name, "usage": "检索"}
+        (self.root / "research" / "assets.json").write_text(json.dumps({"assets": [
+            {**asset, "sha256": digest.upper()},
+            {**asset, "ref": "ASSET-INDEX@2"},
+            {**asset, "ref": "ASSET-INDEX@3", "entry": "research", "sha256": digest},
+        ]}), encoding="utf-8")
+        async with stdio_client(self.server_params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                verified = await self.tool(session, "assets", query="ASSET-INDEX@1", check_hash=True)
+                self.assertIn(f"[verified] sha256={digest}", verified)
+
+                listing = await self.tool(session, "assets", query="ASSET-INDEX@1")
+                self.assertNotIn("[verified]", listing)
+                entry.write_bytes(b"name,changed\n")
+                mismatch = await session.call_tool("cairn_assets", {"query": "ASSET-INDEX@1", "check_hash": True})
+                self.assertTrue(mismatch.isError)
+                self.assertIn("[hash_mismatch]", mismatch.structuredContent["stdout"])
+                entry.unlink()
+                for revision, expected in [(1, "missing"), (2, "no_hash"), (3, "not_file")]:
+                    result = await session.call_tool("cairn_assets", {
+                        "query": f"ASSET-INDEX@{revision}", "check_hash": True,
+                    })
+                    self.assertTrue(result.isError)
+                    self.assertIn(f"[{expected}]", result.structuredContent["stdout"])
+                partial = await session.call_tool("cairn_assets", {"query": "ASSET-INDEX", "check_hash": True})
+                self.assertTrue(partial.isError)
+                self.assertIn("需要一个完整的资产引用", partial.structuredContent["stderr"])
+
     async def test_structured_errors_and_option_boundaries(self):
         async with stdio_client(self.server_params) as (reader, writer):
             async with ClientSession(reader, writer) as session:

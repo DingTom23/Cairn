@@ -322,11 +322,12 @@ def create_server(root: Path, projects=None):
         *,
         target: str | None = None,
         build: str | None = None,
+        check_hash: bool = False,
         project: str | None = None,
         limit: int = 20,
     ) -> ToolResult:
-        """Search the local asset catalog. Use build to prioritize matching applies_to values."""
-        return await invoke("assets", {"target": target, "build": build, "limit": limit}, query, project)
+        """Search the catalog, or verify a file's registered SHA-256 with check_hash=true and an exact ASSET-ID@version query."""
+        return await invoke("assets", {"target": target, "build": build, "check_hash": check_hash, "limit": limit}, query, project)
 
     @server.tool(annotations=read_only)
     async def cairn_prompt(

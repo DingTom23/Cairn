@@ -1,8 +1,10 @@
 """Local asset catalog and dispatch checks."""
 
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from stat import S_ISREG
 
 from cairn.errors import JournalError
 from cairn.models import RECORD_REF
@@ -145,6 +147,39 @@ def list_assets(args):
         print("没有匹配的已登记资产。")
     elif len(found) > args.limit:
         print(f"另有 {len(found) - args.limit} 条，可提高 --limit 查看。")
+
+
+def check_asset_hash(root, ref):
+    if not ref or not ASSET_REF.fullmatch(ref):
+        raise JournalError("--check-hash 需要一个完整的资产引用，例如 ASSET-INDEX@1。")
+    asset = (load_assets(root) or {}).get(ref)
+    if asset is None:
+        raise JournalError(f"找不到已登记的资产 {ref}。")
+    expected = asset.get("sha256")
+    if not expected:
+        print(f"{ref} [no_hash] 未登记 SHA-256。")
+        return False
+    path = root / Path(asset["entry"])
+    try:
+        if not S_ISREG(path.stat().st_mode):
+            print(f"{ref} [not_file] 入口不是普通文件。")
+            return False
+        digest = sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except (FileNotFoundError, NotADirectoryError):
+        print(f"{ref} [missing] 找不到入口文件。")
+        return False
+    except (OSError, ValueError) as error:
+        print(f"{ref} [unreadable] 无法读取入口文件。{error}")
+        return False
+    actual = digest.hexdigest()
+    if actual != expected.lower():
+        print(f"{ref} [hash_mismatch] expected={expected} actual={actual}")
+        return False
+    print(f"{ref} [verified] sha256={actual}")
+    return True
 
 
 def issue_asset_choices(entries):

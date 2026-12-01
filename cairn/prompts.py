@@ -100,13 +100,37 @@ def _dispatch_state(root, path, entries):
     return ("done" if event == "done" else "in-flight" if event else "dispatched"), data["recipient"]
 
 
-def _prompt_validity(root, data, body):
-    stale, newer = [], []
+def _dispatch_scope(entries):
+    target = current_target(entries)
+    build = build_for_target(entries, target)
+    next_step = None
+    if latest_field(entries, "status", "open") != "closed":
+        next_step = next((entry.data["next"] for entry in reversed(entries)
+                          if "next" in entry.data and entry.data.get("target") in (None, target)), None)
+    return target, build, next_step
+
+
+def _prompt_validity(root, data, body, entries):
+    stale, review = [], []
     if data.get("sha256") != _body_digest(body):
         stale.append("正文 SHA-256 已变化或尚未登记")
+    basis = data["issue_ref"]
+    current = entries[-1].ref if entries else None
+    if basis != current:
+        index = next((i for i, entry in enumerate(entries) if entry.ref == basis), None)
+        if index is None:
+            stale.append(f"生成依据 {basis} 不可用")
+        else:
+            old_target, old_build, old_next = _dispatch_scope(entries[:index + 1])
+            target, build, next_step = _dispatch_scope(entries)
+            for label, before, after in (("目标范围", old_target, target), ("构建", old_build, build)):
+                if before != after:
+                    stale.append(f"{label} {before or '未设定'} → {after or '未设定'}")
+            if old_next != next_step:
+                review.append(f"下一步已变化，请复核（{basis} → {current}）")
     for issue, expected in data.get("watch_status", {}).items():
-        entries = read_issue(root, issue)
-        actual = latest_field(entries, "status", "open") if entries else "不可用"
+        prerequisite = entries if issue == reference_issue(basis) else read_issue(root, issue)
+        actual = latest_field(prerequisite, "status", "open") if prerequisite else "不可用"
         if actual != expected:
             stale.append(f"{issue} 状态 {expected} → {actual}")
     required = data.get("assets_required", [])
@@ -114,7 +138,8 @@ def _prompt_validity(root, data, body):
         try:
             catalog = load_assets(root) or {}
         except (JournalError, OSError, UnicodeError):
-            return [*stale, "资产目录不可用"], newer
+            return [*stale, "资产目录不可用"], review
+        newer = []
         for asset in required:
             family, _, version = asset.partition("@")
             if asset not in catalog:
@@ -123,12 +148,14 @@ def _prompt_validity(root, data, body):
                 ref.startswith(f"{family}@") and int(ref.rpartition("@")[2]) > int(version) for ref in catalog
             ):
                 newer.append(asset)
-    return stale, newer
+        if newer:
+            review.append("资产有新版待复核 " + "、".join(newer))
+    return stale, review
 
 
 def _dispatch_details(root, path, data, body, entries, project_id):
     state, recipient = _dispatch_state(root, path, entries)
-    stale, newer = _prompt_validity(root, data, body)
+    stale, review = _prompt_validity(root, data, body, entries)
     details = f" · `{display_ref(project_id, _prompt_ref(path))}` · 派发状态 {state}"
     if recipient:
         details += f" · 接收人 {recipient}"
@@ -138,8 +165,8 @@ def _dispatch_details(root, path, data, body, entries, project_id):
             details += f" · 资产回执 {sum(ref in outcomes for ref in required)}/{len(required)}"
     if stale:
         details += " · stale · " + "、".join(stale)
-    if newer:
-        details += " · 资产有新版待复核 " + "、".join(newer)
+    if review:
+        details += " · " + " · ".join(review)
     return details
 
 
@@ -158,7 +185,7 @@ def mark_prompt(args):
     previous = "draft" if args.status == "ready" else "ready"
     if state != previous:
         raise JournalError(f"{args.prompt_ref} 当前为 {state}，标记 {args.status} 前需处于 {previous}。")
-    stale, newer = _prompt_validity(args.root, data, body)
+    stale, review = _prompt_validity(args.root, data, body, entries)
     if stale:
         raise JournalError("提示词已 stale，请重新核对并保存新版本：" + "、".join(stale))
     marker = _marker_path(args.root, path, args.status)
@@ -169,8 +196,8 @@ def mark_prompt(args):
         raise JournalError("派发状态已更新，请重新读取提示词。") from error
     print(f"{display_ref(args.project_id, args.prompt_ref)} · {args.status}" +
           (f" · 接收人 {args.recipient}" if args.recipient else ""))
-    if newer:
-        print("资产有新版待复核 " + "、".join(newer))
+    for hint in review:
+        print(hint)
 
 
 def build_dispatch_receipt(args, entries, asset_usage):
@@ -200,11 +227,11 @@ def build_dispatch_receipt(args, entries, asset_usage):
         for asset in required:
             if outcomes[asset]["outcome"] == "skipped":
                 print(f"{ref} 跳过资产 {asset} · {outcomes[asset]['reason']}", file=sys.stderr)
-    stale, newer = _prompt_validity(args.root, data, body)
+    stale, review = _prompt_validity(args.root, data, body, entries)
     if stale:
         print(f"{ref} 已 stale · " + "、".join(stale), file=sys.stderr)
-    if newer:
-        print(f"{ref} 资产有新版待复核 · " + "、".join(newer), file=sys.stderr)
+    for hint in review:
+        print(f"{ref} {hint}", file=sys.stderr)
     return {"prompt_ref": ref, "dispatch_event": event}
 
 
@@ -226,8 +253,7 @@ def _template(root, name):
 def _compose_prompt(args, entries):
     project_id = getattr(args, "project_id", None)
     template = args.template or "default"
-    target = current_target(entries)
-    build = build_for_target(entries, target)
+    target, build, next_step = _dispatch_scope(entries)
     title = latest_field(entries, "title")
     ref = entries[-1].ref
     lines = [
@@ -247,11 +273,8 @@ def _compose_prompt(args, entries):
             raise JournalError(f"找不到来源修订 {display_ref(project_id, args.from_ref)}。")
         upstream_title = latest_field(upstream_entries[:upstream_entries.index(upstream_entry) + 1], "title")
         lines.append(f"- 派生自 `{display_ref(project_id, args.from_ref)}` {upstream_title}")
-    if latest_field(entries, "status", "open") != "closed":
-        next_step = next((entry.data["next"] for entry in reversed(entries)
-                          if "next" in entry.data and entry.data.get("target") in (None, target)), None)
-        if next_step:
-            lines.append(f"- 下一步 {next_step}")
+    if next_step:
+        lines.append(f"- 下一步 {next_step}")
     if args.instructions:
         lines.extend(("\n## 本次派发说明", args.instructions))
     choices = issue_asset_choices(entries)
@@ -314,7 +337,7 @@ def _list_prompts(args, project_id):
             data, body = _read_prompt(args.root, path, issue)
             state, _ = _dispatch_state(args.root, path, entries)
             if args.status == "stale":
-                if not _prompt_validity(args.root, data, body)[0]:
+                if not _prompt_validity(args.root, data, body, entries)[0]:
                     continue
             elif args.status and args.status != state:
                 continue

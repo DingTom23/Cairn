@@ -87,6 +87,8 @@ python -I research.py record --create --title '核对另一版本的入口' --ta
 - MCP 用 `cairn_assets(query="UI 名称", build="build-a")` 查询。开单用 `cairn_record` 的 `build`、`asset_query`、`assets=[{"ref":"ASSET-UI-NAMES@1","purpose":"查询界面名称"}]` 或 `no_asset_reason`。多项目模式下用 `project` 指定资产目录所属项目。
 - 汇报时用 `--asset-usage 'ASSET-UI-NAMES@1:used=查到显示名称'` 或 `--asset-usage 'ASSET-UI-NAMES@1:skipped=只覆盖旧构建'`。MCP 对应 `asset_usage=[{"ref":"ASSET-UI-NAMES@1","outcome":"used","reason":"查到显示名称"}]`。用本单已声明的固定版本，或同次用 `--asset` 补声明。本次完全未使用可写 `--no-asset-used-reason`（MCP `no_asset_used_reason`）。Brief 在计划资产下面显示实际使用记录。
 
+对登记了 `sha256` 的单文件资产，用 `python -I research.py assets ASSET-UI-NAMES@1 --check-hash` 或 `cairn_assets(query="ASSET-UI-NAMES@1", check_hash=true)` 读取入口文件并核验。返回 `verified`、`hash_mismatch`、`missing`、`no_hash`、`not_file` 或 `unreadable`，只有 `verified` 返回退出码 0。普通查询展示登记值，派发队列沿用资产版本检查。
+
 ## 派发提示词
 
 项目根目录单独放置 `prompts/templates/<名称>.md` 和 `prompts/issues/<Issue ID>/<版本>.md`。模板是普通 Markdown，默认使用内置模板，也可用本地 `default.md` 覆盖。保存时把模板正文、工单目标、下一步、已选资产和使用回执写入一份新的提示词版本。
@@ -114,6 +116,8 @@ python -I research.py prompt --status in-flight
 每个提示词版本有独立的 `PROMPT-ISSUE@版本` 引用。实际派发后，用 `mark-prompt`（MCP `cairn_mark_prompt`）登记接收人。默认从已选资产固定 `assets_required`，保存时也可用重复的 `--require-asset` 指定所需子集。交单的 `done` 检查带同一 `prompt_ref` 的必需资产回执，漏填即拒绝，填 `skipped` 及原因可交单并提示跳过。执行者可以自行检索其他资产，交单时同时用 `--asset`（MCP `assets`）补登记并用 `--asset-usage`（MCP `asset_usage`）汇报用法。Issue 状态沿用原工单。
 
 保存时用 `--watch-issue` 纳入前提工单的当前状态。正文摘要（按 LF）或已纳入的前提变化会显示 `stale`，仍可查看原来的派发进度和接收人。已固定的资产撤出目录也会触发 `stale`，有较新版本时显示待复核提示。可用 `prompt --status stale` 或 `cairn_prompt(status="stale")` 查。
+
+读取和标记派发时还会从 `issue_ref` 回放生成时的工单。当前 `target` 或 `build` 变化会标 `stale`，就绪和派发前需保存新版本。`next` 变化会提示复核，仍可标记。补笔记和打标签等操作只增加修订号时，派发提示词保持有效。
 
 ## 搜索和固定证据
 

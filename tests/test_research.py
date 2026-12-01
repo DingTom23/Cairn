@@ -468,6 +468,33 @@ class ResearchCLI(unittest.TestCase):
         saved.write_text(saved.read_text(encoding="utf-8") + "正文被改动\n", encoding="utf-8")
         self.assertIn("正文 SHA-256 已变化", self.run_cli("prompt", "R-02", "--revision", "1"))
 
+    def test_prompt_checks_dispatch_scope_against_saved_issue_revision(self):
+        self.run_cli("record", "R-02", "--create", "--title", "准备索引复核", "--target", "样本 A",
+                     "--build", "build-a", "--next", "检查第一张表")
+        self.run_cli("prompt", "R-02", "--save", "--expect", "R-02@1")
+        first_ref = "PROMPT-R-02@1"
+        first_path = self.root / "prompts" / "issues" / "R-02" / "000001.md"
+        original = first_path.read_bytes()
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--text", "补充讨论记录")
+        self.run_cli("mark-prompt", first_ref, "ready")
+        self.run_cli("record", "R-02", "--expect", "R-02@2", "--next", "检查第二张表")
+        self.assertIn("没有匹配", self.run_cli("prompt", "--status", "stale"))
+        dispatch = self.run_cli("mark-prompt", first_ref, "dispatched", "--recipient", "reviewer")
+        self.assertIn("下一步已变化，请复核", dispatch)
+
+        self.run_cli("prompt", "R-02", "--save", "--expect", "R-02@3")
+        self.run_cli("record", "R-02", "--expect", "R-02@3", "--build", "build-b")
+        stale = self.run_cli("prompt", "--status", "stale")
+        self.assertIn("派发状态 dispatched · 接收人 reviewer · stale", stale)
+        self.assertIn("构建 build-a → build-b", self.run_cli("mark-prompt", "PROMPT-R-02@2", "ready", code=1))
+
+        self.run_cli("prompt", "R-02", "--save", "--expect", "R-02@4")
+        self.run_cli("mark-prompt", "PROMPT-R-02@3", "ready")
+        self.run_cli("record", "R-02", "--expect", "R-02@4", "--target", "样本 B", "--focus", "--build", "build-b")
+        self.assertIn("目标范围 样本 A → 样本 B", self.run_cli(
+            "mark-prompt", "PROMPT-R-02@3", "dispatched", "--recipient", "reviewer", code=1))
+        self.assertEqual(first_path.read_bytes(), original)
+
 
 if __name__ == "__main__":
     unittest.main()

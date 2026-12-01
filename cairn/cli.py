@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 import sys
 
-from cairn.assets import ASSET_OUTCOMES, list_assets
+from cairn.assets import ASSET_OUTCOMES, check_asset_hash, list_assets
 from cairn.errors import CairnError
 from cairn.prompts import DISPATCH_STATUSES, mark_prompt, prompt
 from cairn.models import CLEARABLE_RELATIONS, FINDING_VALUES, STATUSES, VALUE_LEVELS, VERIFICATION_VERDICTS
@@ -84,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     assets.add_argument("query", nargs="?", type=nonempty, help="关键词或资产引用，省略时列出资产")
     assets.add_argument("--target", type=nonempty, help="兼容旧用法，无 --build 时按原文精确匹配")
     assets.add_argument("--build", type=nonempty, help="优先显示适用于该构建 ID 的资产")
+    assets.add_argument("--check-hash", action="store_true", help="核验 query 指定的完整 ASSET-ID@版本的入口文件")
     assets.add_argument("--limit", type=positive, default=20)
 
     prompts = commands.add_parser("prompt", help="查看或生成本地工单派发提示词")
@@ -216,6 +217,8 @@ def main(argv=None) -> int:
             list_issues(args)
             return 0
         if args.command == "assets":
+            if args.check_hash:
+                return 0 if check_asset_hash(args.root, args.query) else 1
             list_assets(args)
             return 0
         if args.command == "prompt":
