@@ -9,6 +9,7 @@ from cairn.models import RECORD_REF
 
 
 ASSET_REF = re.compile(r"ASSET-[A-Z0-9][A-Z0-9-]*@[1-9][0-9]*")
+ASSET_OUTCOMES = {"used": "已使用", "skipped": "跳过"}
 
 
 def load_assets(root):
@@ -144,6 +145,33 @@ def list_assets(args):
         print(f"另有 {len(found) - args.limit} 条，可提高 --limit 查看。")
 
 
+def issue_asset_choices(entries):
+    return {
+        choice["asset"]["ref"]: choice
+        for entry in entries
+        for choice in entry.data.get("asset_review", {}).get("assets", [])
+    }
+
+
+def build_asset_usage(args, entries, asset_review):
+    if not args.asset_usage:
+        return None
+    declared = issue_asset_choices(entries)
+    declared.update((choice["asset"]["ref"], choice) for choice in (asset_review or {}).get("assets", []))
+    seen = set()
+    results = []
+    for ref, outcome, reason in args.asset_usage:
+        if ref not in declared:
+            raise JournalError(f"{ref} 尚未在本单声明。请用 --asset 补充，再登记实际使用情况。")
+        if ref in seen:
+            raise JournalError(f"同一次汇报只能记录 {ref} 的一种使用结果。")
+        if args.no_asset_used_reason and outcome == "used":
+            raise JournalError("存在已使用的资产时不能填写 --no-asset-used-reason。")
+        seen.add(ref)
+        results.append({"ref": ref, "outcome": outcome, "reason": reason})
+    return results
+
+
 def show_issue_assets(root, entries, target, limit, project_id, emit):
     reviews = [entry.data["asset_review"] for entry in entries if "asset_review" in entry.data]
     if not reviews:
@@ -156,10 +184,38 @@ def show_issue_assets(root, entries, target, limit, project_id, emit):
             emit("  - 命中 " + "、".join(f"`{ref}`" for ref in last_check["candidate_refs"][:limit]))
         if reason := last_check["no_asset_reason"]:
             emit(f"- 未选用原因 {reason}")
-    choices = {choice["asset"]["ref"]: choice for review in reviews for choice in review["assets"]}
+    choices = issue_asset_choices(entries)
     for choice in list(choices.values())[:limit]:
         for line in asset_lines(root, choice["asset"], target, project_id=project_id):
             emit(line)
         emit(f"  - 本单用途 {choice['purpose']}")
     if len(choices) > limit:
         emit(f"另有 {len(choices) - limit} 条资产，可提高 --limit 查看。")
+
+
+def show_asset_usage(entries, target, limit, project_id, emit):
+    outcomes, unused = {}, {}
+    for entry in entries:
+        scope = entry.data.get("target")
+        if "asset_usage" in entry.data or "no_asset_used_reason" in entry.data:
+            unused.pop(scope, None)
+        if reason := entry.data.get("no_asset_used_reason"):
+            unused[scope] = (entry.ref, reason)
+        for usage in entry.data.get("asset_usage", []):
+            outcomes[(scope, usage["ref"])] = (entry.ref, usage)
+    if not (outcomes or unused):
+        return
+
+    emit("\n## 实际资产使用")
+    rows = []
+    for (scope, ref), (revision, usage) in outcomes.items():
+        rows.append((scope, revision, f"`{ref}` {ASSET_OUTCOMES[usage['outcome']]} · {usage['reason']}"))
+    for scope, (revision, reason) in unused.items():
+        rows.append((scope, revision, f"本次未使用已登记资产 · {reason}"))
+    # Put reports for the current target first, followed by other scopes.
+    rows.sort(key=lambda row: row[0] not in (None, target))
+    for scope, revision, description in rows[:limit]:
+        report_ref = f"{project_id}/{revision}" if project_id else revision
+        emit(f"- {report_ref} [{scope or 'Issue 通用'}] {description}")
+    if limit is not None and len(rows) > limit:
+        emit(f"另有 {len(rows) - limit} 条，可提高 --limit 查看。")

@@ -47,7 +47,8 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 for expected_instr in ("cairn_list", "open", "active", "paused", "closed", "text", "note"):
                     self.assertIn(expected_instr, init_result.instructions)
                 tools = {item.name: item for item in (await session.list_tools()).tools}
-                self.assertEqual(set(tools), {"cairn_brief", "cairn_list", "cairn_find", "cairn_pin", "cairn_record", "cairn_assets"})
+                self.assertEqual(set(tools), {"cairn_brief", "cairn_list", "cairn_find", "cairn_pin", "cairn_record",
+                                              "cairn_assets", "cairn_prompt", "cairn_save_prompt"})
                 self.assertTrue(tools["cairn_brief"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_list"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_find"].annotations.readOnlyHint)
@@ -128,11 +129,23 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 created = await self.tool(session, "record", create=True, title="定位入口", target="build-a",
                                           asset_query="名称", assets=[{"ref": "ASSET-NAMES@1", "purpose": "查字段=显示名称"}])
                 self.assertIn("R-01@1", created)
+                await self.tool(session, "record", issue="R-01", expect="R-01@1", asset_usage=[
+                    {"ref": "ASSET-NAMES@1", "outcome": "used", "reason": "打开名称索引"},
+                ])
+                preview = await self.tool(session, "prompt", issue="R-01", preview=True)
+                self.assertIn("提示词预览", preview)
+                self.assertIn("已使用 · 打开名称索引", preview)
+                self.assertFalse((self.root / "prompts" / "issues").exists())
+                await self.tool(session, "save_prompt", issue="R-01", expect="R-01@2", from_ref="R-01@1")
+                await self.tool(session, "record", issue="R-01", expect="R-01@2", status="active")
         async with stdio_client(self.server_params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 brief = await self.tool(session, "brief", issue="R-01")
                 self.assertIn("本单用途 查字段=显示名称", brief)
+                self.assertIn("已使用 · 打开名称索引", brief)
+                prompt = await self.tool(session, "prompt", issue="R-01")
+                self.assertIn("工单状态 active · 生成依据 `R-01@2`", prompt)
 
     async def test_structured_errors_and_option_boundaries(self):
         async with stdio_client(self.server_params) as (reader, writer):
@@ -168,6 +181,13 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 for project in ("alpha", "beta"):
                     created = await self.tool(session, "record", project=project, create=True, title=f"{project} title")
                     self.assertIn(f"{project}/R-01@1", created)
+                cross_prompt = await session.call_tool("cairn_save_prompt", {
+                    "project": "alpha", "issue": "alpha/R-01", "expect": "alpha/R-01@1", "from_ref": "beta/R-01@1",
+                })
+                self.assertTrue(cross_prompt.isError)
+                self.assertIn("不匹配", cross_prompt.structuredContent["stderr"])
+                await self.tool(session, "save_prompt", project="alpha", issue="alpha/R-01", expect="alpha/R-01@1")
+                self.assertIn("尚未保存派发提示词", await self.tool(session, "prompt", project="beta", issue="beta/R-01"))
                 queue = await self.tool(session, "brief")
                 self.assertIn("## alpha\nalpha/R-01 [open]", queue)
                 self.assertIn("## beta\nbeta/R-01 [open]", queue)

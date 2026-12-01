@@ -366,20 +366,68 @@ class ResearchCLI(unittest.TestCase):
 
         catalog["assets"][1]["usage"] = "后来改过说明"
         path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
-        self.run_cli("record", "R-02", "--expect", "R-02@2", "--asset", "ASSET-UI@1=仅供旧版对照")
+        self.run_cli("record", "R-02", "--expect", "R-02@2", "--asset", "ASSET-UI@1=仅供旧版对照",
+                     "--asset-usage", "ASSET-UI@2:used=查到名称", "--asset-usage", "ASSET-UI@1:skipped=旧构建")
         current = self.run_cli("brief", "R-02")
         self.assertIn("目标未验证 · 适用构建不同", current)
         self.assertIn("仅供旧版对照", current)
+        self.assertIn("## 实际资产使用", current)
+        self.assertIn("`ASSET-UI@2` 已使用 · 查到名称", current)
+        self.assertIn("`ASSET-UI@1` 跳过 · 旧构建", current)
+        self.assertIn("尚未在本单声明", self.run_cli("record", "R-02", "--expect", "R-02@3",
+                                                     "--asset-usage", "ASSET-UI@9:used=结果", code=1))
+        self.assertIn("不能填写", self.run_cli("record", "R-02", "--expect", "R-02@3",
+                                               "--asset-usage", "ASSET-UI@2:used=结果",
+                                               "--no-asset-used-reason", "冲突", code=1))
         historical = self.run_cli("brief", "R-02", "--at", "before")
         self.assertIn("按显示名称检索", historical)
         self.assertNotIn("后来改过说明", historical)
         self.assertNotIn("仅供旧版对照", historical)
+        self.assertNotIn("## 实际资产使用", historical)
 
         self.run_cli("record", "--create", "R-03", "--title", "复核空清单", "--asset-query", "不存在的索引",
                      "--no-asset-reason", "目录中暂无对应资产")
         self.assertIn("目录中暂无对应资产", self.run_cli("brief", "R-03"))
+        self.run_cli("record", "R-03", "--expect", "R-03@1", "--no-asset-used-reason", "本次只读公开名称表")
+        self.assertIn("本次未使用已登记资产 · 本次只读公开名称表", self.run_cli("brief", "R-03"))
         self.run_cli("record", "--feedback-for", "R-01", "--title", "目录反馈", "--text", "记录复现")
         self.run_cli("record", "R-01", "--expect", "R-01@1", "--text", "现有工单仍可推进")
+
+    def test_dispatch_prompts_use_separate_store_and_follow_issue_status(self):
+        self.run_cli("record", "R-02", "--create", "--title", "准备交接草稿", "--target", "build-b",
+                     "--next", "检查索引")
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--snapshot", "before")
+        original = {file: file.read_bytes() for file in (self.root / "research").rglob("*.md")}
+        template = self.root / "prompts" / "templates" / "review.md"
+        template.parent.mkdir(parents=True)
+        template.write_text("请按模板复查。", encoding="utf-8")
+        options = ("--template", "review", "--from-ref", "R-01@1", "--instructions", "解释证据范围")
+        preview = self.run_cli("prompt", "R-02", "--preview", *options)
+        self.assertIn("提示词预览", preview)
+        self.assertIn("请按模板复查。", preview)
+        self.assertIn("派生自 `R-01@1`", preview)
+        self.assertIn("下一步 检查索引", preview)
+        self.assertFalse((self.root / "prompts" / "issues").exists())
+        self.assertIn("--expect R-02@2", self.run_cli("prompt", "R-02", "--save", "--expect", "R-02@1", code=1))
+        self.assertIn("找不到来源修订", self.run_cli("prompt", "R-02", "--preview", "--from-ref", "R-01@99", code=1))
+        self.assertIn("派生自 `R-02@2`", self.run_cli("prompt", "R-02", "--preview", "--from-ref", "R-02@2"))
+        self.run_cli("prompt", "R-02", "--save", "--expect", "R-02@2", *options)
+        saved = self.root / "prompts" / "issues" / "R-02" / "000001.md"
+        self.assertTrue(saved.is_file())
+        self.assertEqual({file: file.read_bytes() for file in (self.root / "research").rglob("*.md")}, original)
+        self.assertIn("## 派发提示词", self.run_cli("brief", "R-02"))
+        self.assertNotIn("派发提示词", self.run_cli("brief", "R-02", "--at", "before"))
+
+        template.write_text("这是新的模板。", encoding="utf-8")
+        self.run_cli("record", "R-02", "--expect", "R-02@2", "--status", "closed", "--text", "已验收草稿")
+        prior = self.run_cli("prompt", "R-02")
+        self.assertIn("工单状态 closed · 生成依据 `R-02@2`", prior)
+        self.assertIn("请按模板复查。", prior)
+        self.run_cli("prompt", "R-02", "--save", "--expect", "R-02@3", "--template", "review")
+        latest = self.run_cli("prompt", "R-02")
+        self.assertIn("提示词版本 2", latest)
+        self.assertNotIn("下一步 检查索引", latest)
+        self.assertEqual(prior, self.run_cli("prompt", "R-02", "--revision", "1"))
 
 
 if __name__ == "__main__":

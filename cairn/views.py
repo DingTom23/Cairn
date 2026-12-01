@@ -5,8 +5,9 @@ from functools import partial
 import re
 import sys
 
-from cairn.assets import show_issue_assets
+from cairn.assets import ASSET_OUTCOMES, show_asset_usage, show_issue_assets
 from cairn.errors import JournalError, SourceError
+from cairn.prompts import show_prompt_link
 from cairn.models import (
     STATUSES,
     VALUE_ORDER,
@@ -126,6 +127,8 @@ def _show_entry(root, entry: Entry, key: str, target: str | None, sourced: set[s
 
 
 def _format_change_value(key: str, raw) -> str:
+    if key == "asset_usage":
+        return "、".join(f"{item['ref']} {ASSET_OUTCOMES[item['outcome']]}：{item['reason']}" for item in raw)
     if key == "asset_review":
         return ", ".join(choice["asset"]["ref"] for choice in raw["assets"]) or raw["no_asset_reason"]
     if key == "ref_repair":
@@ -156,6 +159,8 @@ def _show_changes(entries: list[Entry], start: int, limit: int, emit) -> None:
         "mapping": "对象映射",
         "next": "下一步",
         "asset_review": "资产检查",
+        "asset_usage": "资产使用",
+        "no_asset_used_reason": "未使用资产",
         "decision": "决定条件",
         "status": "状态",
         "title": "标题",
@@ -294,6 +299,9 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
             emit(f"提示：自{origin}以来已有 {unsaved} 条记录未进快照，交接前建议保存快照（做法见末尾）。")
 
     show_issue_assets(args.root, entries, target, args.limit, project_id, emit)
+    show_asset_usage(entries, target, args.limit, project_id, emit)
+    if not args.at:
+        show_prompt_link(args.root, args.issue, status, project_id, emit)
 
     if rel["duplicate_of"] or rel["superseded_by"] or rel["blocked_by"] or rev["duplicated_by"] or rev["supersedes"] or rev["unblocks"]:
         emit("\n## 关联关系")

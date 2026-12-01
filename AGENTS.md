@@ -12,4 +12,6 @@
 
 项目有 `research/assets.json` 时，派单前查询 `cairn_assets(query, target)` 或 `python -I research.py assets <关键词> --target <构建>`。开单提交 `asset_query` 及带固定版本和本单用途的 `assets`，空清单填写 `no_asset_reason`。CLI 对应 `--asset-query`、`--asset ASSET-ID@版本=本单用途`、`--no-asset-reason`。接手先读 Brief 的资产部分，按适用构建选择，跳过相关资产时记清理由。
 
+汇报时用 `asset_usage` 逐条写已声明资产的版本、`used` 或 `skipped`、结果或原因。完全未使用可填写 `no_asset_used_reason`。派发提示词可用 `cairn_prompt` 预览，`cairn_save_prompt` 带当前工单的 `expect` 保存独立版本。派生来源用 `from_ref` 填具体 Issue 修订。
+
 已知证据文件和行号时用 `cairn_pin`，或 CLI 的 `pin <文件> <行号或区间> --source <来源>`。把返回的片段定位器传给 `record` 的 `evidence`。跨目标的整体裁决写 `issue_judgment`（CLI `--issue-judgment`）。跨 Issue 关系使用 `duplicate_of`、`superseded_by`、`blocked_by`、`unblock`，误标或失效的关系用 `clear_relation`（CLI `--clear-relation`）清除；独立复核使用 `verify` + `checked` + `unchecked`；价值评估使用 `hypothesis_value`、`expected_value`、`finding_value`、`info_gain`。

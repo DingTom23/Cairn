@@ -3,7 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from cairn.assets import build_asset_review
+from cairn.assets import build_asset_review, build_asset_usage
 from cairn.errors import JournalError
 from cairn.models import PREFIX_RE, Entry, current_judgments, current_target, effective_relations, latest_field
 from cairn.sources import capture_excerpts
@@ -221,12 +221,13 @@ def record(args) -> None:
         args.verify or args.checked or args.unchecked or args.reviewed_ref
     )
     has_asset_args = bool(args.asset_query or args.asset or args.no_asset_reason)
+    has_asset_usage = bool(args.asset_usage or args.no_asset_used_reason)
     value_payload = _build_value_payload(args)
 
     is_operation = bool(args.rename or args.snapshot is not None or args.tag or args.undo)
     if is_operation and (
         note_fields or args.note is not None or args.text or args.evidence or args.ref
-        or has_relation_args or has_verify_args or has_asset_args or value_payload
+        or has_relation_args or has_verify_args or has_asset_args or has_asset_usage or value_payload
     ):
         raise JournalError("改名、快照、打标、撤回须单独提交。")
     if (args.on or args.chain) and not args.tag:
@@ -332,6 +333,7 @@ def record(args) -> None:
         build_asset_review(args, args.target or current_target(entries), intake=intake)
         if intake or has_asset_args else None
     )
+    asset_usage = build_asset_usage(args, entries, asset_review)
 
     if args.status in ("paused", "closed") and not (
         note.strip() or args.next or args.judgment or args.issue_judgment
@@ -341,13 +343,13 @@ def record(args) -> None:
 
     if not (
         note.strip() or note_fields or has_relation_args or verification_payload
-        or value_payload or args.evidence or args.ref or asset_review
+        or value_payload or args.evidence or args.ref or asset_review or has_asset_usage
     ):
         raise JournalError("没有内容可记录。内联正文请用 --text，文件请用 --note <UTF-8 Markdown 文件>。")
 
     if args.target and current_target(entries) is None:
         note_fields["focus"] = True
-    if (args.attempt or args.next) and not args.target:
+    if (args.attempt or args.next or has_asset_usage) and not args.target:
         target = current_target(entries)
         if target:
             note_fields["target"] = target
@@ -369,6 +371,10 @@ def record(args) -> None:
         data["value"] = value_payload
     if asset_review:
         data["asset_review"] = asset_review
+    if asset_usage:
+        data["asset_usage"] = asset_usage
+    if args.no_asset_used_reason:
+        data["no_asset_used_reason"] = args.no_asset_used_reason
     if args.evidence:
         data["evidence"] = _unique_preserve(args.evidence)
         excerpts = capture_excerpts(args.root, data["evidence"])

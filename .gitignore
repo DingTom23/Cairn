@@ -1,5 +1,6 @@
 /docs/local/
 /research/
+/prompts/
 /.venv/
 /.codex/config.toml
 __pycache__/

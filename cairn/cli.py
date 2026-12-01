@@ -4,8 +4,9 @@ import argparse
 from pathlib import Path
 import sys
 
-from cairn.assets import list_assets
+from cairn.assets import ASSET_OUTCOMES, list_assets
 from cairn.errors import CairnError
+from cairn.prompts import prompt
 from cairn.models import CLEARABLE_RELATIONS, FINDING_VALUES, STATUSES, VALUE_LEVELS, VERIFICATION_VERDICTS
 from cairn.records import record
 from cairn.sources import pin_excerpt
@@ -33,6 +34,14 @@ def asset_choice(value: str) -> tuple[str, str]:
     if not ref.strip() or not purpose.strip():
         raise argparse.ArgumentTypeError("资产声明格式为 ASSET-ID@版本=本单用途。")
     return ref.strip(), purpose.strip()
+
+
+def asset_outcome(value: str) -> tuple[str, str, str]:
+    prefix, _, detail = value.partition("=")
+    ref, _, outcome = prefix.rpartition(":")
+    if outcome not in ASSET_OUTCOMES or not ref.strip() or not detail.strip():
+        raise argparse.ArgumentTypeError("资产使用格式为 ASSET-ID@版本:used=结果 或 ASSET-ID@版本:skipped=原因。")
+    return ref.strip(), outcome, detail.strip()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,6 +85,17 @@ def build_parser() -> argparse.ArgumentParser:
     assets.add_argument("--target", type=nonempty, help="优先显示适用该构建的资产")
     assets.add_argument("--limit", type=positive, default=20)
 
+    prompts = commands.add_parser("prompt", help="查看或生成本地工单派发提示词")
+    prompts.add_argument("issue", type=nonempty)
+    prompt_mode = prompts.add_mutually_exclusive_group()
+    prompt_mode.add_argument("--preview", action="store_true", help="预览一个新的派发提示词")
+    prompt_mode.add_argument("--save", action="store_true", help="保存一个新的派发提示词版本")
+    prompt_mode.add_argument("--revision", type=positive, help="读取指定的提示词版本")
+    prompts.add_argument("--template", type=nonempty, help="prompts/templates/ 下的模板名，默认 default")
+    prompts.add_argument("--from-ref", type=nonempty, help="派生来源 ISSUE@版本")
+    prompts.add_argument("--instructions", type=nonempty, help="本次派发的补充说明")
+    prompts.add_argument("--expect", type=nonempty, help="保存所依据的当前 ISSUE@版本")
+
     search = commands.add_parser("find", help="检索记录、Notes、引用和有效标签")
     search_mode = search.add_mutually_exclusive_group(required=True)
     search_mode.add_argument("query", nargs="?", type=nonempty)
@@ -106,6 +126,9 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--asset-query", type=nonempty, help="开单前检索资产的关键词")
     write.add_argument("--asset", type=asset_choice, action="append", default=[], help="声明资产 ASSET-ID@版本=本单用途，可重复")
     write.add_argument("--no-asset-reason", type=nonempty, help="空资产清单的理由")
+    write.add_argument("--asset-usage", type=asset_outcome, action="append", default=[],
+                       help="汇报实际使用 ASSET-ID@版本:used=结果 或 :skipped=原因，可重复")
+    write.add_argument("--no-asset-used-reason", type=nonempty, help="汇报本次完全没有使用已登记资产的原因")
     write.add_argument("--focus", action="store_true", help="把 Issue 的当前目标切到 --target")
     write.add_argument("--issue-judgment", type=nonempty, help="整个 Issue 的判断，不受 target 切换影响")
     write.add_argument("--judgment", type=nonempty)
@@ -180,6 +203,9 @@ def main(argv=None) -> int:
             return 0
         if args.command == "assets":
             list_assets(args)
+            return 0
+        if args.command == "prompt":
+            prompt(args)
             return 0
         if args.command == "record":
             record(args)

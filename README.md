@@ -84,6 +84,21 @@ python -I research.py record --create --title '核对另一版本的入口' --ta
 - 项目创建 `research/assets.json` 后，新建研究 Issue 必须提交 `--asset-query`，再用 `--asset` 声明固定版本和本单用途，或用 `--no-asset-reason` 解释空清单。开单时 Cairn 执行查询并保存候选引用。仅含 `{"assets":[]}` 的目录也会启用检查。无目录的旧项目仍可照常开单，反馈工单沿用原入口。
 - `brief` 顶部展示已选资产、当前目标下的适用情况和入口。接手者可用 `record <ID> --expect <版本> --asset 'ASSET-ID@版本=本单用途'` 补充，用已有的 `--attempt` 说明实际跳过的理由。快照读取当时登记的资产版本、入口和说明。
 - MCP 用 `cairn_assets(query="UI 名称", target="build-a")` 查询。开单用 `cairn_record` 的 `asset_query`、`assets=[{"ref":"ASSET-UI-NAMES@1","purpose":"查询界面名称"}]` 或 `no_asset_reason`。多项目模式下用 `project` 指定资产目录所属项目。
+- 汇报时用 `--asset-usage 'ASSET-UI-NAMES@1:used=查到显示名称'` 或 `--asset-usage 'ASSET-UI-NAMES@1:skipped=只覆盖旧构建'`。MCP 对应 `asset_usage=[{"ref":"ASSET-UI-NAMES@1","outcome":"used","reason":"查到显示名称"}]`。用本单已声明的固定版本，或同次用 `--asset` 补声明。本次完全未使用可写 `--no-asset-used-reason`（MCP `no_asset_used_reason`）。Brief 在计划资产下面显示实际使用记录。
+
+## 派发提示词
+
+项目根目录单独放置 `prompts/templates/<名称>.md` 和 `prompts/issues/<Issue ID>/<版本>.md`。模板是普通 Markdown，默认使用内置模板，也可用本地 `default.md` 覆盖。保存时把模板正文、工单目标、下一步、已选资产和使用回执写入一份新的提示词版本。
+
+```powershell
+python -I research.py prompt R-02 --preview --template review --from-ref R-01@2
+python -I research.py prompt R-02 --save --expect R-02@1 --template review --from-ref R-01@2
+python -I research.py prompt R-02
+```
+
+先创建或选择目标 Issue。`--from-ref` 指向作为来源的确切修订，可跨同一项目的 Issue。`--instructions` 可补本次派发的要求。预览是只读的，保存需要最新的 `--expect`。默认读取最新提示词，`--revision` 可读指定版本。
+
+MCP 使用 `cairn_prompt(issue="R-02", preview=true)` 预览，`cairn_save_prompt(issue="R-02", expect="R-02@1", from_ref="R-01@2")` 保存。读取提示词或当前 Brief 时，显示提示词版本、生成依据和关联 Issue 的当前状态。执行者仍通过 `record --status` 更新原工单。历史 Issue 快照按当时的工单记录回放，已保存的提示词有独立版本号。
 
 ## 搜索和固定证据
 
@@ -175,6 +190,8 @@ macOS 或 Linux 的虚拟环境解释器路径为 `.venv/bin/python`。
 | `cairn_brief` | `{"issue":"R-01","check_evidence":true}` | 读 Issue 或快照，省略 `issue` 读按价值排序的工作队列。`check_evidence` 只标注不报错，加 `strict` 才在证据未通过时返回错误。 |
 | `cairn_find` | `{"query":"排序规则","source":"lab","pin":true}` 或 `{"downstream":"R-01@2"}` | 搜本地记录或已登记的只读来源，或在本项目按 `refs` 反查下游。 |
 | `cairn_assets` | `{"query":"UI 名称","target":"build-a"}` | 搜已登记的可复用资产，优先返回适用目标构建的条目。 |
+| `cairn_prompt` | `{"issue":"R-02","preview":true,"from_ref":"R-01@2"}` | 读取已保存的派发提示词和工单状态，或生成预览。 |
+| `cairn_save_prompt` | `{"issue":"R-02","expect":"R-02@1","from_ref":"R-01@2"}` | 保存提示词版本及其生成依据。 |
 | `cairn_pin` | `{"source":"lab","path":"notes/exports.md","lines":"12-14"}` | 按文件与行号生成片段定位器。 |
 | `cairn_record` | `{"issue":"R-01","expect":"R-01@2","next":"比较第二批样本"}` | 创建或追加记录、快照、打标、撤回和反馈。支持 `prefix`/`force`、`duplicate_of`/`superseded_by`/`blocked_by`/`unblock`/`clear_relation`、`verify`/`checked`/`unchecked` 以及价值字段。`snapshot=true` 自动命名快照。 |
 
