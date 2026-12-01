@@ -397,7 +397,9 @@ def create_server(root: Path, projects=None):
         feedback_for: str | None = None,
         target: str | None = None,
         build: str | None = None,
-        asset_query: str | None = None,
+        asset_query: Annotated[str | None, Field(description=(
+            "Query used in cairn_assets. Required when creating a research Issue with an asset catalog, even if assets are supplied."
+        ))] = None,
         assets: AssetChoices,
         no_asset_reason: str | None = None,
         asset_usage: AssetUsages,
@@ -433,7 +435,9 @@ def create_server(root: Path, projects=None):
         undo: str | None = None,
         on: str | None = None,
         chain: bool = False,
-        reason: str | None = None,
+        reason: Annotated[str | None, Field(description=(
+            "Tag undo reason. Use only with undo. For general notes or status explanations, use text."
+        ))] = None,
     ) -> ToolResult:
         """Create or update an Issue record, snapshot, tag operation, or tag undo.
 

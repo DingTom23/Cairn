@@ -235,7 +235,7 @@ def record(args) -> None:
     if (args.on or args.chain) and not args.tag:
         raise JournalError("--on 和 --chain 用于 --tag。")
     if args.reason and not args.undo:
-        raise JournalError("--reason 用于 --undo。")
+        raise JournalError("reason（CLI --reason）只用于 undo（撤回标签）。普通说明请用 text（CLI --text）。")
 
     if args.rename:
         append_entry(args.root, args.issue, entries, {"kind": "note", "title": args.rename}, project_id=project_id)

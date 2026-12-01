@@ -78,8 +78,13 @@ def build_asset_review(args, build_or_target, *, intake):
     query, choices, reason = args.asset_query, args.asset, args.no_asset_reason
     if catalog is None and not (query or choices or reason):
         return None
-    if (intake or reason) and not query:
-        raise JournalError("开单资产检查需要 --asset-query。请先用 assets 查询，再声明 --asset 或 --no-asset-reason。")
+    if intake and not query:
+        raise JournalError(
+            "新建研究 Issue 必须填写 asset_query（CLI --asset-query），即使已声明 assets（CLI --asset）。"
+            "请先用 cairn_assets（CLI assets）搜索，并传入使用的查询词。"
+        )
+    if reason and not query:
+        raise JournalError("填写 no_asset_reason（CLI --no-asset-reason）时还需填写 asset_query（CLI --asset-query）。")
     if choices and reason:
         raise JournalError("--asset 和 --no-asset-reason 二选一。")
     if not (choices or reason):

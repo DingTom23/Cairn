@@ -136,7 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--feedback-for", type=nonempty, help="为此 Issue 创建反馈工单，可省略 F-* ID")
     write.add_argument("--target", type=nonempty, help="该条记录的具体样本或构建身份")
     write.add_argument("--build", type=nonempty, help="对应 --target 或当前目标的构建 ID，与资产 applies_to 精确匹配")
-    write.add_argument("--asset-query", type=nonempty, help="开单前检索资产的关键词")
+    write.add_argument("--asset-query", type=nonempty, help="启用资产检查时的开单检索词，已声明 --asset 也要填")
     write.add_argument("--asset", type=asset_choice, action="append", default=[], help="声明资产 ASSET-ID@版本=本单用途，可重复")
     write.add_argument("--no-asset-reason", type=nonempty, help="空资产清单的理由")
     write.add_argument("--asset-usage", type=asset_outcome, action="append", default=[],
@@ -189,7 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     operation.add_argument("--undo", type=nonempty, help="按操作引用撤回一次打标")
     write.add_argument("--on", type=nonempty, help="标签目标，默认 Issue 本身，或指定 ISSUE@版本")
     write.add_argument("--chain", action="store_true", help="从 --on 指定的记录在同一 Issue 内沿 --ref 向上游打标")
-    write.add_argument("--reason", type=nonempty, help="撤回理由")
+    write.add_argument("--reason", type=nonempty, help="撤回标签的理由，只用于 --undo")
     return parser
 
 

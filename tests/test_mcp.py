@@ -57,6 +57,8 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(schema["properties"]["evidence"]["type"], "array")
                 self.assertEqual(schema["properties"]["evidence"]["items"]["type"], "string")
                 self.assertNotIn("evidence", schema.get("required", []))
+                self.assertIn("even if assets are supplied", schema["properties"]["asset_query"]["description"])
+                self.assertIn("only with undo", schema["properties"]["reason"]["description"])
                 found = await self.tool(session, "find", query="évidence", source="lab", pin=True)
                 digest = sha256("évidence originale".encode()).hexdigest()
                 locator = f"@lab/notes/source.md#L2 (excerpt-sha256={digest})"
@@ -83,6 +85,11 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                                       tag="recheck", on="R-01@3", chain=True)
                 self.assertIn("操作 ID：R-01@4", tag)
                 self.assertIn("R-01@3, R-01@1", tag)
+                invalid = await session.call_tool("cairn_record", {
+                    "issue": "R-01", "expect": "R-01@4", "text": "一般说明", "reason": "一般理由",
+                })
+                self.assertTrue(invalid.isError)
+                self.assertIn("普通说明请用 text", invalid.structuredContent["stderr"])
                 await self.tool(session, "record", issue="R-01", expect="R-01@4", undo="R-01@4", reason="试验")
                 self.assertNotIn("## 标签", await self.tool(session, "brief", issue="R-01"))
                 await self.tool(session, "record", feedback_for="R-01", title="反馈", text="复现与期望")
@@ -127,9 +134,13 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertLess(listing.index("ASSET-NAMES@1"), listing.index("ASSET-LABELS@1"))
                 self.assertIn("目标匹配", listing)
                 self.assertIn("适用构建不同", listing)
-                blocked = await session.call_tool("cairn_record", {"create": True, "title": "定位入口"})
+                blocked = await session.call_tool("cairn_record", {
+                    "create": True, "title": "定位入口",
+                    "assets": [{"ref": "ASSET-NAMES@1", "purpose": "查字段"}],
+                })
                 self.assertTrue(blocked.isError)
                 self.assertIn("--asset-query", blocked.structuredContent["stderr"])
+                self.assertIn("即使已声明 assets", blocked.structuredContent["stderr"])
                 self.assertFalse((self.root / "research" / "R-01").exists())
                 created = await self.tool(session, "record", create=True, title="定位入口", target=target, build="build-a",
                                           asset_query="名称", assets=[{"ref": "ASSET-NAMES@1", "purpose": "查字段=显示名称"}])
