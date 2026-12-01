@@ -401,7 +401,8 @@ class ResearchCLI(unittest.TestCase):
         template = self.root / "prompts" / "templates" / "review.md"
         template.parent.mkdir(parents=True)
         template.write_text("请按模板复查。", encoding="utf-8")
-        options = ("--template", "review", "--from-ref", "R-01@1", "--instructions", "解释证据范围")
+        options = ("--template", "review", "--from-ref", "R-01@1", "--instructions", "解释证据范围",
+                   "--watch-issue", "R-01")
         preview = self.run_cli("prompt", "R-02", "--preview", *options)
         self.assertIn("提示词预览", preview)
         self.assertIn("请按模板复查。", preview)
@@ -419,6 +420,13 @@ class ResearchCLI(unittest.TestCase):
         self.assertNotIn("派发提示词", self.run_cli("brief", "R-02", "--at", "before"))
 
         template.write_text("这是新的模板。", encoding="utf-8")
+        ref = "PROMPT-R-02@1"
+        self.run_cli("mark-prompt", ref, "ready")
+        self.run_cli("mark-prompt", ref, "dispatched", "--recipient", "reviewer")
+        self.run_cli("record", "R-01", "--expect", "R-01@1", "--status", "active")
+        stale = self.run_cli("prompt", "--status", "stale")
+        self.assertIn(ref, stale)
+        self.assertIn("派发状态 dispatched · 接收人 reviewer · stale · R-01 状态 open → active", stale)
         self.run_cli("record", "R-02", "--expect", "R-02@2", "--status", "closed", "--text", "已验收草稿")
         prior = self.run_cli("prompt", "R-02")
         self.assertIn("工单状态 closed · 生成依据 `R-02@2`", prior)
@@ -428,6 +436,8 @@ class ResearchCLI(unittest.TestCase):
         self.assertIn("提示词版本 2", latest)
         self.assertNotIn("下一步 检查索引", latest)
         self.assertEqual(prior, self.run_cli("prompt", "R-02", "--revision", "1"))
+        saved.write_text(saved.read_text(encoding="utf-8") + "正文被改动\n", encoding="utf-8")
+        self.assertIn("正文 SHA-256 已变化", self.run_cli("prompt", "R-02", "--revision", "1"))
 
 
 if __name__ == "__main__":

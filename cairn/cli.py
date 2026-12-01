@@ -6,7 +6,7 @@ import sys
 
 from cairn.assets import ASSET_OUTCOMES, list_assets
 from cairn.errors import CairnError
-from cairn.prompts import prompt
+from cairn.prompts import DISPATCH_STATUSES, mark_prompt, prompt
 from cairn.models import CLEARABLE_RELATIONS, FINDING_VALUES, STATUSES, VALUE_LEVELS, VERIFICATION_VERDICTS
 from cairn.records import record
 from cairn.sources import pin_excerpt
@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     assets.add_argument("--limit", type=positive, default=20)
 
     prompts = commands.add_parser("prompt", help="查看或生成本地工单派发提示词")
-    prompts.add_argument("issue", type=nonempty)
+    prompts.add_argument("issue", nargs="?", type=nonempty, help="省略时列出项目的派发提示词")
     prompt_mode = prompts.add_mutually_exclusive_group()
     prompt_mode.add_argument("--preview", action="store_true", help="预览一个新的派发提示词")
     prompt_mode.add_argument("--save", action="store_true", help="保存一个新的派发提示词版本")
@@ -95,6 +95,16 @@ def build_parser() -> argparse.ArgumentParser:
     prompts.add_argument("--from-ref", type=nonempty, help="派生来源 ISSUE@版本")
     prompts.add_argument("--instructions", type=nonempty, help="本次派发的补充说明")
     prompts.add_argument("--expect", type=nonempty, help="保存所依据的当前 ISSUE@版本")
+    prompts.add_argument("--require-asset", dest="assets_required", type=nonempty, action="append", default=[],
+                         help="需交代用法的资产版本，可重复，默认本单已选择的资产")
+    prompts.add_argument("--watch-issue", type=nonempty, action="append", default=[], help="记录前提工单的当前状态，可重复")
+    prompts.add_argument("--status", choices=DISPATCH_STATUSES, help="筛选项目的派发状态或 stale")
+    prompts.add_argument("--limit", type=positive, default=20)
+
+    mark = commands.add_parser("mark-prompt", help="标记提示词就绪或已派发")
+    mark.add_argument("prompt_ref", type=nonempty)
+    mark.add_argument("status", choices=("ready", "dispatched"))
+    mark.add_argument("--recipient", type=nonempty, help="派发接收人")
 
     search = commands.add_parser("find", help="检索记录、Notes、引用和有效标签")
     search_mode = search.add_mutually_exclusive_group(required=True)
@@ -129,6 +139,8 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--asset-usage", type=asset_outcome, action="append", default=[],
                        help="汇报实际使用 ASSET-ID@版本:used=结果 或 :skipped=原因，可重复")
     write.add_argument("--no-asset-used-reason", type=nonempty, help="汇报本次完全没有使用已登记资产的原因")
+    write.add_argument("--prompt-ref", type=nonempty, help="这次汇报对应的提示词版本")
+    write.add_argument("--dispatch-event", choices=("started", "done"), help="派发回执阶段，带 --prompt-ref 时默认 started")
     write.add_argument("--focus", action="store_true", help="把 Issue 的当前目标切到 --target")
     write.add_argument("--issue-judgment", type=nonempty, help="整个 Issue 的判断，不受 target 切换影响")
     write.add_argument("--judgment", type=nonempty)
@@ -206,6 +218,9 @@ def main(argv=None) -> int:
             return 0
         if args.command == "prompt":
             prompt(args)
+            return 0
+        if args.command == "mark-prompt":
+            mark_prompt(args)
             return 0
         if args.command == "record":
             record(args)

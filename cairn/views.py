@@ -161,6 +161,8 @@ def _show_changes(entries: list[Entry], start: int, limit: int, emit) -> None:
         "asset_review": "资产检查",
         "asset_usage": "资产使用",
         "no_asset_used_reason": "未使用资产",
+        "prompt_ref": "派发提示词",
+        "dispatch_event": "派发回执",
         "decision": "决定条件",
         "status": "状态",
         "title": "标题",
@@ -301,7 +303,7 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
     show_issue_assets(args.root, entries, target, args.limit, project_id, emit)
     show_asset_usage(entries, target, args.limit, project_id, emit)
     if not args.at:
-        show_prompt_link(args.root, args.issue, status, project_id, emit)
+        show_prompt_link(args.root, args.issue, status, entries, project_id, emit)
 
     if rel["duplicate_of"] or rel["superseded_by"] or rel["blocked_by"] or rev["duplicated_by"] or rev["supersedes"] or rev["unblocks"]:
         emit("\n## 关联关系")

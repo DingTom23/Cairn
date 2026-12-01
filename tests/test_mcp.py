@@ -48,7 +48,7 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(expected_instr, init_result.instructions)
                 tools = {item.name: item for item in (await session.list_tools()).tools}
                 self.assertEqual(set(tools), {"cairn_brief", "cairn_list", "cairn_find", "cairn_pin", "cairn_record",
-                                              "cairn_assets", "cairn_prompt", "cairn_save_prompt"})
+                                              "cairn_assets", "cairn_prompt", "cairn_save_prompt", "cairn_mark_prompt"})
                 self.assertTrue(tools["cairn_brief"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_list"].annotations.readOnlyHint)
                 self.assertTrue(tools["cairn_find"].annotations.readOnlyHint)
@@ -136,16 +136,34 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("提示词预览", preview)
                 self.assertIn("已使用 · 打开名称索引", preview)
                 self.assertFalse((self.root / "prompts" / "issues").exists())
-                await self.tool(session, "save_prompt", issue="R-01", expect="R-01@2", from_ref="R-01@1")
-                await self.tool(session, "record", issue="R-01", expect="R-01@2", status="active")
+                ref = "PROMPT-R-01@1"
+                saved = await self.tool(session, "save_prompt", issue="R-01", expect="R-01@2", from_ref="R-01@1")
+                self.assertIn(ref, saved)
+                self.assertIn("派发状态 draft", saved)
+                await self.tool(session, "mark_prompt", prompt_ref=ref, status="ready")
+                missing = await session.call_tool("cairn_mark_prompt", {"prompt_ref": ref, "status": "dispatched"})
+                self.assertTrue(missing.isError)
+                self.assertIn("--recipient", missing.structuredContent["stderr"])
+                await self.tool(session, "mark_prompt", prompt_ref=ref, status="dispatched", recipient="reviewer-a")
+                failed = await session.call_tool("cairn_record", {
+                    "issue": "R-01", "expect": "R-01@2", "prompt_ref": ref, "dispatch_event": "done",
+                })
+                self.assertTrue(failed.isError)
+                self.assertIn("缺少本次派发的资产回执：ASSET-NAMES@1", failed.structuredContent["stderr"])
+                await self.tool(session, "record", issue="R-01", expect="R-01@2", status="active", prompt_ref=ref)
+                queued = await self.tool(session, "prompt", status="in-flight")
+                self.assertIn("接收人 reviewer-a", queued)
+                await self.tool(session, "record", issue="R-01", expect="R-01@3", prompt_ref=ref, dispatch_event="done",
+                                asset_usage=[{"ref": "ASSET-NAMES@1", "outcome": "skipped", "reason": "新构建另有索引"}])
         async with stdio_client(self.server_params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 brief = await self.tool(session, "brief", issue="R-01")
                 self.assertIn("本单用途 查字段=显示名称", brief)
-                self.assertIn("已使用 · 打开名称索引", brief)
+                self.assertIn("跳过 · 新构建另有索引", brief)
                 prompt = await self.tool(session, "prompt", issue="R-01")
                 self.assertIn("工单状态 active · 生成依据 `R-01@2`", prompt)
+                self.assertIn("派发状态 done · 接收人 reviewer-a", prompt)
 
     async def test_structured_errors_and_option_boundaries(self):
         async with stdio_client(self.server_params) as (reader, writer):

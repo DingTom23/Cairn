@@ -100,6 +100,20 @@ python -I research.py prompt R-02
 
 MCP 使用 `cairn_prompt(issue="R-02", preview=true)` 预览，`cairn_save_prompt(issue="R-02", expect="R-02@1", from_ref="R-01@2")` 保存。读取提示词或当前 Brief 时，显示提示词版本、生成依据和关联 Issue 的当前状态。执行者仍通过 `record --status` 更新原工单。历史 Issue 快照按当时的工单记录回放，已保存的提示词有独立版本号。
 
+### 派发与交单
+
+```powershell
+python -I research.py mark-prompt PROMPT-R-02@1 ready
+python -I research.py mark-prompt PROMPT-R-02@1 dispatched --recipient '执行者'
+python -I research.py record R-02 --expect R-02@1 --prompt-ref PROMPT-R-02@1 --dispatch-event started
+python -I research.py record R-02 --expect R-02@2 --prompt-ref PROMPT-R-02@1 --dispatch-event done --asset-usage 'ASSET-UI-NAMES@1:used=查到名称'
+python -I research.py prompt --status in-flight
+```
+
+每个提示词版本有独立的 `PROMPT-ISSUE@版本` 引用。实际派发后，用 `mark-prompt`（MCP `cairn_mark_prompt`）登记接收人。默认从已选资产固定 `assets_required`，保存时也可用重复的 `--require-asset` 指定所需子集。交单的 `done` 检查带同一 `prompt_ref` 的资产回执，漏填即拒绝，填 `skipped` 及原因可交单并提示跳过。Issue 状态沿用原工单。
+
+保存时用 `--watch-issue` 纳入前提工单的当前状态。正文摘要（按 LF）或已纳入的前提变化会显示 `stale`，仍可查看原来的派发进度和接收人。已固定的资产撤出目录也会触发 `stale`，有较新版本时显示待复核提示。可用 `prompt --status stale` 或 `cairn_prompt(status="stale")` 查。
+
 ## 搜索和固定证据
 
 在 `research/sources.json` 登记只读来源。`paths` 的每一项可以是文件、目录或 glob（`*`、`?`、`[...]`、跨目录的 `**`）；可选的 `exclude` 用同样的写法排除子集。下面的配置允许搜索 `notes/` 下任意层级的 Markdown（新笔记无需逐个登记），但不包括 `notes/archive/`。`root` 可以是绝对路径或相对项目根目录；所有路径都限制在 `root` 内，含 `..` 或绝对路径的条目会被拒绝。
@@ -192,6 +206,7 @@ macOS 或 Linux 的虚拟环境解释器路径为 `.venv/bin/python`。
 | `cairn_assets` | `{"query":"UI 名称","target":"build-a"}` | 搜已登记的可复用资产，优先返回适用目标构建的条目。 |
 | `cairn_prompt` | `{"issue":"R-02","preview":true,"from_ref":"R-01@2"}` | 读取已保存的派发提示词和工单状态，或生成预览。 |
 | `cairn_save_prompt` | `{"issue":"R-02","expect":"R-02@1","from_ref":"R-01@2"}` | 保存提示词版本及其生成依据。 |
+| `cairn_mark_prompt` | `{"prompt_ref":"PROMPT-R-02@1","status":"dispatched","recipient":"执行者"}` | 标记就绪或登记实际派发及接收人。 |
 | `cairn_pin` | `{"source":"lab","path":"notes/exports.md","lines":"12-14"}` | 按文件与行号生成片段定位器。 |
 | `cairn_record` | `{"issue":"R-01","expect":"R-01@2","next":"比较第二批样本"}` | 创建或追加记录、快照、打标、撤回和反馈。支持 `prefix`/`force`、`duplicate_of`/`superseded_by`/`blocked_by`/`unblock`/`clear_relation`、`verify`/`checked`/`unchecked` 以及价值字段。`snapshot=true` 自动命名快照。 |
 

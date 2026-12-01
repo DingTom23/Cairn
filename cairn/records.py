@@ -6,6 +6,7 @@ from pathlib import Path
 from cairn.assets import build_asset_review, build_asset_usage
 from cairn.errors import JournalError
 from cairn.models import PREFIX_RE, Entry, current_judgments, current_target, effective_relations, latest_field
+from cairn.prompts import build_dispatch_receipt
 from cairn.sources import capture_excerpts
 from cairn.store import (
     append_entry,
@@ -222,12 +223,13 @@ def record(args) -> None:
     )
     has_asset_args = bool(args.asset_query or args.asset or args.no_asset_reason)
     has_asset_usage = bool(args.asset_usage or args.no_asset_used_reason)
+    has_dispatch = bool(args.prompt_ref or args.dispatch_event)
     value_payload = _build_value_payload(args)
 
     is_operation = bool(args.rename or args.snapshot is not None or args.tag or args.undo)
     if is_operation and (
         note_fields or args.note is not None or args.text or args.evidence or args.ref
-        or has_relation_args or has_verify_args or has_asset_args or has_asset_usage or value_payload
+        or has_relation_args or has_verify_args or has_asset_args or has_asset_usage or has_dispatch or value_payload
     ):
         raise JournalError("改名、快照、打标、撤回须单独提交。")
     if (args.on or args.chain) and not args.tag:
@@ -334,6 +336,7 @@ def record(args) -> None:
         if intake or has_asset_args else None
     )
     asset_usage = build_asset_usage(args, entries, asset_review)
+    dispatch_receipt = build_dispatch_receipt(args, entries, asset_usage)
 
     if args.status in ("paused", "closed") and not (
         note.strip() or args.next or args.judgment or args.issue_judgment
@@ -343,7 +346,7 @@ def record(args) -> None:
 
     if not (
         note.strip() or note_fields or has_relation_args or verification_payload
-        or value_payload or args.evidence or args.ref or asset_review or has_asset_usage
+        or value_payload or args.evidence or args.ref or asset_review or has_asset_usage or dispatch_receipt
     ):
         raise JournalError("没有内容可记录。内联正文请用 --text，文件请用 --note <UTF-8 Markdown 文件>。")
 
@@ -375,6 +378,8 @@ def record(args) -> None:
         data["asset_usage"] = asset_usage
     if args.no_asset_used_reason:
         data["no_asset_used_reason"] = args.no_asset_used_reason
+    if dispatch_receipt:
+        data.update(dispatch_receipt)
     if args.evidence:
         data["evidence"] = _unique_preserve(args.evidence)
         excerpts = capture_excerpts(args.root, data["evidence"])
