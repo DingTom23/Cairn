@@ -5,7 +5,7 @@ from pathlib import Path
 
 from cairn.assets import build_asset_review, build_asset_usage
 from cairn.errors import JournalError
-from cairn.models import PREFIX_RE, Entry, current_judgments, current_target, effective_relations, latest_field
+from cairn.models import PREFIX_RE, Entry, build_for_target, current_judgments, current_target, effective_relations, latest_field
 from cairn.prompts import build_dispatch_receipt
 from cairn.sources import capture_excerpts
 from cairn.store import (
@@ -205,7 +205,7 @@ def record(args) -> None:
             )
 
     fields = (
-        "title", "target", "focus", "issue_judgment", "judgment", "counterexample",
+        "title", "target", "build", "focus", "issue_judgment", "judgment", "counterexample",
         "attempt", "next", "decision", "mapping", "status", "feedback_for", "recheck_of",
     )
     note_fields = {key: getattr(args, key) for key in fields if getattr(args, key)}
@@ -331,8 +331,10 @@ def record(args) -> None:
     if is_feedback_create and not note.strip():
         raise JournalError("反馈工单需要 --text 或 --note，写清复现步骤、实际行为与期望行为。")
     intake = creating and not is_feedback_create
+    active_target = current_target(entries)
+    target = args.target or active_target
     asset_review = (
-        build_asset_review(args, args.target or current_target(entries), intake=intake)
+        build_asset_review(args, args.build or build_for_target(entries, target) or target, intake=intake)
         if intake or has_asset_args else None
     )
     asset_usage = build_asset_usage(args, entries, asset_review)
@@ -350,12 +352,10 @@ def record(args) -> None:
     ):
         raise JournalError("没有内容可记录。内联正文请用 --text，文件请用 --note <UTF-8 Markdown 文件>。")
 
-    if args.target and current_target(entries) is None:
+    if args.target and active_target is None:
         note_fields["focus"] = True
-    if (args.attempt or args.next or has_asset_usage) and not args.target:
-        target = current_target(entries)
-        if target:
-            note_fields["target"] = target
+    if target and not args.target and (args.build or args.attempt or args.next or has_asset_usage):
+        note_fields["target"] = target
 
     data: dict = {"kind": "note", **note_fields}
     if clear_relation:

@@ -115,18 +115,23 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
         (self.root / "research" / "assets.json").write_text(json.dumps({"assets": [
             {"ref": "ASSET-NAMES@1", "purpose": "UI 名称查询", "entry": "catalog.csv",
              "usage": "按名称检索", "applies_to": ["build-a"]},
+            {"ref": "ASSET-LABELS@1", "purpose": "替代字段索引", "entry": "catalog.csv",
+             "usage": "按字段检索", "applies_to": ["build-b"]},
         ]}), encoding="utf-8")
         async with stdio_client(self.server_params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
-                listing = await self.tool(session, "assets", query="名称", target="build-a")
+                target = "build-a（已上线）"
+                listing = await self.tool(session, "assets", target=target, build="build-a")
                 self.assertIn("ASSET-NAMES@1", listing)
+                self.assertLess(listing.index("ASSET-NAMES@1"), listing.index("ASSET-LABELS@1"))
                 self.assertIn("目标匹配", listing)
+                self.assertIn("适用构建不同", listing)
                 blocked = await session.call_tool("cairn_record", {"create": True, "title": "定位入口"})
                 self.assertTrue(blocked.isError)
                 self.assertIn("--asset-query", blocked.structuredContent["stderr"])
                 self.assertFalse((self.root / "research" / "R-01").exists())
-                created = await self.tool(session, "record", create=True, title="定位入口", target="build-a",
+                created = await self.tool(session, "record", create=True, title="定位入口", target=target, build="build-a",
                                           asset_query="名称", assets=[{"ref": "ASSET-NAMES@1", "purpose": "查字段=显示名称"}])
                 self.assertIn("R-01@1", created)
                 await self.tool(session, "record", issue="R-01", expect="R-01@1", asset_usage=[
@@ -134,6 +139,9 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 ])
                 preview = await self.tool(session, "prompt", issue="R-01", preview=True)
                 self.assertIn("提示词预览", preview)
+                self.assertIn("构建 build-a", preview)
+                self.assertIn("[目标匹配]", preview)
+                self.assertIn("执行中可自行查找其他资产", preview)
                 self.assertIn("已使用 · 打开名称索引", preview)
                 self.assertFalse((self.root / "prompts" / "issues").exists())
                 ref = "PROMPT-R-01@1"
@@ -153,17 +161,24 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 await self.tool(session, "record", issue="R-01", expect="R-01@2", status="active", prompt_ref=ref)
                 queued = await self.tool(session, "prompt", status="in-flight")
                 self.assertIn("接收人 reviewer-a", queued)
-                await self.tool(session, "record", issue="R-01", expect="R-01@3", prompt_ref=ref, dispatch_event="done",
-                                asset_usage=[{"ref": "ASSET-NAMES@1", "outcome": "skipped", "reason": "新构建另有索引"}])
+                await self.tool(
+                    session, "record", issue="R-01", expect="R-01@3", prompt_ref=ref, dispatch_event="done",
+                    assets=[{"ref": "ASSET-LABELS@1", "purpose": "用替代索引交叉验证"}],
+                    asset_usage=[
+                        {"ref": "ASSET-NAMES@1", "outcome": "skipped", "reason": "改用字段索引"},
+                        {"ref": "ASSET-LABELS@1", "outcome": "used", "reason": "查到显示名称"},
+                    ],
+                )
         async with stdio_client(self.server_params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 brief = await self.tool(session, "brief", issue="R-01")
                 self.assertIn("本单用途 查字段=显示名称", brief)
-                self.assertIn("跳过 · 新构建另有索引", brief)
+                self.assertIn("跳过 · 改用字段索引", brief)
+                self.assertIn("`ASSET-LABELS@1` 已使用 · 查到显示名称", brief)
                 prompt = await self.tool(session, "prompt", issue="R-01")
                 self.assertIn("工单状态 active · 生成依据 `R-01@2`", prompt)
-                self.assertIn("派发状态 done · 接收人 reviewer-a", prompt)
+                self.assertIn("派发状态 done · 接收人 reviewer-a · 资产回执 1/1", prompt)
 
     async def test_structured_errors_and_option_boundaries(self):
         async with stdio_client(self.server_params) as (reader, writer):

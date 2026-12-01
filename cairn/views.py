@@ -13,6 +13,7 @@ from cairn.models import (
     VALUE_ORDER,
     Entry,
     active_tags,
+    build_for_target,
     current_target,
     effective_relations,
     effective_value,
@@ -169,6 +170,7 @@ def _show_changes(entries: list[Entry], start: int, limit: int, emit) -> None:
         "verification": "独立验收",
         "ref_repair": "引用修复",
         "recheck_of": "重查记录",
+        "build": "构建",
         "archived": "归档",
         "value": "价值评估",
         "duplicate_of": "重复指向",
@@ -216,6 +218,7 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
 
     title = latest_field(entries, "title")
     target = current_target(entries)
+    build = build_for_target(entries, target)
     status = latest_field(entries, "status", "open")
     notes = [entry for entry in reversed(entries) if entry.is_reference_record]
     applicable = [entry for entry in notes if entry.data.get("target") in (target, None)]
@@ -286,6 +289,8 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
     latest_ref = display_ref(project_id, entries[-1].ref)
     emit(f"# {display_ref(project_id, args.issue)} {title}")
     emit(f"目标：{target or '未设定'} · {status} · 读到 {latest_ref}{ver_suffix}")
+    if build:
+        emit(f"构建：{build}")
     if latest_field(entries, "archived", False):
         emit("已归档 · 可在 WebUI 恢复")
     related = latest_field(entries, "feedback_for")
@@ -300,7 +305,7 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
             origin = f"快照 `{entries[last_snapshot].data['name']}`" if last_snapshot is not None else "建单"
             emit(f"提示：自{origin}以来已有 {unsaved} 条记录未进快照，交接前建议保存快照（做法见末尾）。")
 
-    show_issue_assets(args.root, entries, target, args.limit, project_id, emit)
+    show_issue_assets(args.root, entries, target, args.limit, project_id, emit, build=build)
     show_asset_usage(entries, target, args.limit, project_id, emit)
     if not args.at:
         show_prompt_link(args.root, args.issue, status, entries, project_id, emit)

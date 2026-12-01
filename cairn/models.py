@@ -37,6 +37,14 @@ def current_target(entries: list[Entry]) -> str | None:
     return next((entry.data["target"] for entry in reversed(entries) if entry.data.get("focus")), None)
 
 
+def build_for_target(entries: list[Entry], target: str | None) -> str | None:
+    return next(
+        (entry.data["build"] for entry in reversed(entries)
+         if entry.data.get("target") == target and "build" in entry.data),
+        None,
+    )
+
+
 def latest_field(entries: list[Entry], key: str, default=None):
     return next((entry.data[key] for entry in reversed(entries) if key in entry.data), default)
 

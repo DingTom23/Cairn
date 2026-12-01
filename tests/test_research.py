@@ -369,7 +369,7 @@ class ResearchCLI(unittest.TestCase):
         self.run_cli("record", "R-02", "--expect", "R-02@2", "--asset", "ASSET-UI@1=仅供旧版对照",
                      "--asset-usage", "ASSET-UI@2:used=查到名称", "--asset-usage", "ASSET-UI@1:skipped=旧构建")
         current = self.run_cli("brief", "R-02")
-        self.assertIn("目标未验证 · 适用构建不同", current)
+        self.assertIn("[构建未验证]", current)
         self.assertIn("仅供旧版对照", current)
         self.assertIn("## 实际资产使用", current)
         self.assertIn("`ASSET-UI@2` 已使用 · 查到名称", current)
@@ -392,6 +392,35 @@ class ResearchCLI(unittest.TestCase):
         self.assertIn("本次未使用已登记资产 · 本次只读公开名称表", self.run_cli("brief", "R-03"))
         self.run_cli("record", "--feedback-for", "R-01", "--title", "目录反馈", "--text", "记录复现")
         self.run_cli("record", "R-01", "--expect", "R-01@1", "--text", "现有工单仍可推进")
+
+    def test_explicit_build_is_bound_to_the_target(self):
+        (self.root / "research" / "assets.json").write_text(json.dumps({"assets": [
+            {"ref": "ASSET-INDEX@1", "purpose": "名称索引", "entry": "index.csv",
+             "usage": "按名称检索", "applies_to": ["build-a"]},
+        ]}), encoding="utf-8")
+        target = "build-a（已上线）"
+        self.run_cli("record", "R-02", "--create", "--title", "按发布构建检索索引", "--target", target,
+                     "--asset-query", "索引", "--asset", "ASSET-INDEX@1=查名称")
+        self.assertIn("[目标匹配]", self.run_cli("assets", "--target", "build-a"))
+        self.assertIn("[构建未验证]", self.run_cli("assets", "--target", target))
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--snapshot", "before")
+        self.run_cli("prompt", "R-02", "--save", "--expect", "R-02@2")
+        historical = self.run_cli("brief", "R-02", "--at", "before")
+        self.assertIn("[构建未验证]", historical)
+
+        self.run_cli("record", "R-02", "--expect", "R-02@2", "--build", "BUILD-A")
+        current = self.run_cli("brief", "R-02")
+        self.assertIn(f"目标：{target}", current)
+        self.assertIn("构建：BUILD-A", current)
+        self.assertIn("[目标匹配]", current)
+        self.assertEqual(self.run_cli("brief", "R-02", "--at", "before"), historical)
+        self.assertIn("[目标匹配]", self.run_cli("prompt", "R-02", "--preview"))
+        self.assertIn("[构建未验证]", self.run_cli("prompt", "R-02", "--revision", "1"))
+
+        self.run_cli("record", "R-02", "--expect", "R-02@3", "--target", "build-b（候选）", "--focus")
+        self.assertIn("[构建未验证]", self.run_cli("prompt", "R-02", "--preview"))
+        self.run_cli("record", "R-02", "--expect", "R-02@4", "--build", "build-b")
+        self.assertIn("[适用构建不同]", self.run_cli("prompt", "R-02", "--preview"))
 
     def test_dispatch_prompts_use_separate_store_and_follow_issue_status(self):
         self.run_cli("record", "R-02", "--create", "--title", "准备交接草稿", "--target", "build-b",

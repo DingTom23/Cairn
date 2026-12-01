@@ -76,14 +76,15 @@ python -I research.py brief --feedback
 `entry` 可用绝对路径或项目相对路径。`verified_by` 可省略，`applies_to` 为空时显示范围待核。需要固定实际产物时可登记 `sha256` 或 `git_commit`。Cairn 展示入口和登记内容，入口的使用由接手者决定。
 
 ```powershell
-python -I research.py assets 'UI 名称' --target build-a
-python -I research.py record --create --title '定位界面入口' --target build-a --asset-query 'UI 名称' --asset 'ASSET-UI-NAMES@1=查询界面名称' --next '打开索引检索名称'
-python -I research.py record --create --title '核对另一版本的入口' --target build-b --asset-query 'UI 名称' --no-asset-reason '现有资产只验过 build-a'
+python -I research.py assets 'UI 名称' --build build-a
+python -I research.py record --create --title '定位界面入口' --target 'build-a（已上线）' --build build-a --asset-query 'UI 名称' --asset 'ASSET-UI-NAMES@1=查询界面名称' --next '打开索引检索名称'
+python -I research.py record --create --title '核对另一版本的入口' --target 'build-b（候选）' --build build-b --asset-query 'UI 名称' --no-asset-reason '现有资产只验过 build-a'
 ```
 
 - 项目创建 `research/assets.json` 后，新建研究 Issue 必须提交 `--asset-query`，再用 `--asset` 声明固定版本和本单用途，或用 `--no-asset-reason` 解释空清单。开单时 Cairn 执行查询并保存候选引用。仅含 `{"assets":[]}` 的目录也会启用检查。无目录的旧项目仍可照常开单，反馈工单沿用原入口。
 - `brief` 顶部展示已选资产、当前目标下的适用情况和入口。接手者可用 `record <ID> --expect <版本> --asset 'ASSET-ID@版本=本单用途'` 补充，用已有的 `--attempt` 说明实际跳过的理由。快照读取当时登记的资产版本、入口和说明。
-- MCP 用 `cairn_assets(query="UI 名称", target="build-a")` 查询。开单用 `cairn_record` 的 `asset_query`、`assets=[{"ref":"ASSET-UI-NAMES@1","purpose":"查询界面名称"}]` 或 `no_asset_reason`。多项目模式下用 `project` 指定资产目录所属项目。
+- `--build` 填 `applies_to` 使用的构建 ID，匹配时忽略大小写。`--target` 可保留样本范围和备注。给旧 Issue 补构建可用 `record R-01 --expect R-01@3 --build build-a`，省略 `--target` 时绑定当前目标。切换到其他目标后，使用该目标已登记的构建。没有 `build` 时按 `target` 原文精确匹配，未命中显示「构建未验证」。已保存的提示词可生成新版本以应用新匹配结果。
+- MCP 用 `cairn_assets(query="UI 名称", build="build-a")` 查询。开单用 `cairn_record` 的 `build`、`asset_query`、`assets=[{"ref":"ASSET-UI-NAMES@1","purpose":"查询界面名称"}]` 或 `no_asset_reason`。多项目模式下用 `project` 指定资产目录所属项目。
 - 汇报时用 `--asset-usage 'ASSET-UI-NAMES@1:used=查到显示名称'` 或 `--asset-usage 'ASSET-UI-NAMES@1:skipped=只覆盖旧构建'`。MCP 对应 `asset_usage=[{"ref":"ASSET-UI-NAMES@1","outcome":"used","reason":"查到显示名称"}]`。用本单已声明的固定版本，或同次用 `--asset` 补声明。本次完全未使用可写 `--no-asset-used-reason`（MCP `no_asset_used_reason`）。Brief 在计划资产下面显示实际使用记录。
 
 ## 派发提示词
@@ -110,7 +111,7 @@ python -I research.py record R-02 --expect R-02@2 --prompt-ref PROMPT-R-02@1 --d
 python -I research.py prompt --status in-flight
 ```
 
-每个提示词版本有独立的 `PROMPT-ISSUE@版本` 引用。实际派发后，用 `mark-prompt`（MCP `cairn_mark_prompt`）登记接收人。默认从已选资产固定 `assets_required`，保存时也可用重复的 `--require-asset` 指定所需子集。交单的 `done` 检查带同一 `prompt_ref` 的资产回执，漏填即拒绝，填 `skipped` 及原因可交单并提示跳过。Issue 状态沿用原工单。
+每个提示词版本有独立的 `PROMPT-ISSUE@版本` 引用。实际派发后，用 `mark-prompt`（MCP `cairn_mark_prompt`）登记接收人。默认从已选资产固定 `assets_required`，保存时也可用重复的 `--require-asset` 指定所需子集。交单的 `done` 检查带同一 `prompt_ref` 的必需资产回执，漏填即拒绝，填 `skipped` 及原因可交单并提示跳过。执行者可以自行检索其他资产，交单时同时用 `--asset`（MCP `assets`）补登记并用 `--asset-usage`（MCP `asset_usage`）汇报用法。Issue 状态沿用原工单。
 
 保存时用 `--watch-issue` 纳入前提工单的当前状态。正文摘要（按 LF）或已纳入的前提变化会显示 `stale`，仍可查看原来的派发进度和接收人。已固定的资产撤出目录也会触发 `stale`，有较新版本时显示待复核提示。可用 `prompt --status stale` 或 `cairn_prompt(status="stale")` 查。
 
@@ -203,7 +204,7 @@ macOS 或 Linux 的虚拟环境解释器路径为 `.venv/bin/python`。
 | `cairn_list` | `{"status":"all"}` | 全量枚举已有 Issue（ID、状态、标题与徽章），默认不截断。 |
 | `cairn_brief` | `{"issue":"R-01","check_evidence":true}` | 读 Issue 或快照，省略 `issue` 读按价值排序的工作队列。`check_evidence` 只标注不报错，加 `strict` 才在证据未通过时返回错误。 |
 | `cairn_find` | `{"query":"排序规则","source":"lab","pin":true}` 或 `{"downstream":"R-01@2"}` | 搜本地记录或已登记的只读来源，或在本项目按 `refs` 反查下游。 |
-| `cairn_assets` | `{"query":"UI 名称","target":"build-a"}` | 搜已登记的可复用资产，优先返回适用目标构建的条目。 |
+| `cairn_assets` | `{"query":"UI 名称","build":"build-a"}` | 搜已登记的可复用资产，优先返回适用目标构建的条目。 |
 | `cairn_prompt` | `{"issue":"R-02","preview":true,"from_ref":"R-01@2"}` | 读取已保存的派发提示词和工单状态，或生成预览。 |
 | `cairn_save_prompt` | `{"issue":"R-02","expect":"R-02@1","from_ref":"R-01@2"}` | 保存提示词版本及其生成依据。 |
 | `cairn_mark_prompt` | `{"prompt_ref":"PROMPT-R-02@1","status":"dispatched","recipient":"执行者"}` | 标记就绪或登记实际派发及接收人。 |

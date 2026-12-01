@@ -8,7 +8,7 @@ import sys
 
 from cairn.assets import asset_lines, issue_asset_choices, load_assets, show_asset_usage
 from cairn.errors import JournalError
-from cairn.models import RECORD_REF, current_target, latest_field
+from cairn.models import RECORD_REF, build_for_target, current_target, latest_field
 from cairn.store import _publish_file, display_ref, issue_ids, read_issue, reference_issue
 
 
@@ -227,6 +227,7 @@ def _compose_prompt(args, entries):
     project_id = getattr(args, "project_id", None)
     template = args.template or "default"
     target = current_target(entries)
+    build = build_for_target(entries, target)
     title = latest_field(entries, "title")
     ref = entries[-1].ref
     lines = [
@@ -236,6 +237,8 @@ def _compose_prompt(args, entries):
     ]
     if target:
         lines.append(f"- 目标范围 {target}")
+    if build:
+        lines.append(f"- 构建 {build}")
     if args.from_ref:
         upstream = reference_issue(args.from_ref)
         upstream_entries = entries if upstream == args.issue else read_issue(args.root, upstream)
@@ -267,10 +270,12 @@ def _compose_prompt(args, entries):
     if choices:
         lines.append("\n## 可用资产")
     for choice in choices.values():
-        lines.extend(asset_lines(args.root, choice["asset"], target, project_id=project_id))
+        lines.extend(asset_lines(args.root, choice["asset"], target, build=build, project_id=project_id))
         lines.append(f"  - 本单用途 {choice['purpose']}")
     if required:
         lines.append("- 需交代使用情况的资产 " + "、".join(required))
+        lines.append("- 执行中可自行查找其他资产。交单时用 `assets`（CLI `--asset`）补登记，"
+                     "并在同一条 `asset_usage` 回执里说明实际用法。")
     show_asset_usage(entries, target, None, project_id, lines.append)
     return {
         "issue_ref": ref, "from_ref": args.from_ref, "template": template,

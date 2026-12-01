@@ -71,7 +71,7 @@ def search_assets(catalog, query, target):
     return sorted(found, key=lambda asset: (not matches_target(asset, target), asset["ref"]))
 
 
-def build_asset_review(args, target, *, intake):
+def build_asset_review(args, build_or_target, *, intake):
     catalog = load_assets(args.root)
     query, choices, reason = args.asset_query, args.asset, args.no_asset_reason
     if catalog is None and not (query or choices or reason):
@@ -95,22 +95,24 @@ def build_asset_review(args, target, *, intake):
         selected.append({"asset": catalog[ref], "purpose": purpose})
     return {
         "query": query,
-        "candidate_refs": [asset["ref"] for asset in search_assets(catalog, query, target)] if query else [],
+        "candidate_refs": [asset["ref"] for asset in search_assets(catalog, query, build_or_target)] if query else [],
         "assets": selected,
         "no_asset_reason": reason,
     }
 
 
-def asset_lines(root, asset, target, *, project_id=None):
+def asset_lines(root, asset, target, *, build=None, project_id=None):
     applies_to = asset["applies_to"]
-    if not target:
+    if not (build or target):
         scope = "任务未指定目标"
     elif not applies_to:
         scope = "资产适用构建待核"
-    elif matches_target(asset, target):
+    elif matches_target(asset, build or target):
         scope = "目标匹配"
+    elif build:
+        scope = "适用构建不同"
     else:
-        scope = "目标未验证 · 适用构建不同"
+        scope = "构建未验证"
     path = root / Path(asset["entry"])
     try:
         available = path.exists()
@@ -136,9 +138,9 @@ def list_assets(args):
     if catalog is None:
         print("本项目尚未登记 research/assets.json。")
         return
-    found = search_assets(catalog, args.query, args.target)
+    found = search_assets(catalog, args.query, args.build or args.target)
     for asset in found[:args.limit]:
-        print("\n".join(asset_lines(args.root, asset, args.target, project_id=args.project_id)))
+        print("\n".join(asset_lines(args.root, asset, args.target, build=args.build, project_id=args.project_id)))
     if not found:
         print("没有匹配的已登记资产。")
     elif len(found) > args.limit:
@@ -172,7 +174,7 @@ def build_asset_usage(args, entries, asset_review):
     return results
 
 
-def show_issue_assets(root, entries, target, limit, project_id, emit):
+def show_issue_assets(root, entries, target, limit, project_id, emit, *, build=None):
     reviews = [entry.data["asset_review"] for entry in entries if "asset_review" in entry.data]
     if not reviews:
         return
@@ -186,7 +188,7 @@ def show_issue_assets(root, entries, target, limit, project_id, emit):
             emit(f"- 未选用原因 {reason}")
     choices = issue_asset_choices(entries)
     for choice in list(choices.values())[:limit]:
-        for line in asset_lines(root, choice["asset"], target, project_id=project_id):
+        for line in asset_lines(root, choice["asset"], target, build=build, project_id=project_id):
             emit(line)
         emit(f"  - 本单用途 {choice['purpose']}")
     if len(choices) > limit:

@@ -82,7 +82,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     assets = commands.add_parser("assets", help="搜索已登记的可复用资产")
     assets.add_argument("query", nargs="?", type=nonempty, help="关键词或资产引用，省略时列出资产")
-    assets.add_argument("--target", type=nonempty, help="优先显示适用该构建的资产")
+    assets.add_argument("--target", type=nonempty, help="兼容旧用法，无 --build 时按原文精确匹配")
+    assets.add_argument("--build", type=nonempty, help="优先显示适用于该构建 ID 的资产")
     assets.add_argument("--limit", type=positive, default=20)
 
     prompts = commands.add_parser("prompt", help="查看或生成本地工单派发提示词")
@@ -133,6 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--expect", type=nonempty, help="仅在 Issue 仍为此版本时提交（修改已有 Issue 必填）")
     write.add_argument("--feedback-for", type=nonempty, help="为此 Issue 创建反馈工单，可省略 F-* ID")
     write.add_argument("--target", type=nonempty, help="该条记录的具体样本或构建身份")
+    write.add_argument("--build", type=nonempty, help="对应 --target 或当前目标的构建 ID，与资产 applies_to 精确匹配")
     write.add_argument("--asset-query", type=nonempty, help="开单前检索资产的关键词")
     write.add_argument("--asset", type=asset_choice, action="append", default=[], help="声明资产 ASSET-ID@版本=本单用途，可重复")
     write.add_argument("--no-asset-reason", type=nonempty, help="空资产清单的理由")
