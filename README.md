@@ -241,7 +241,20 @@ python -m venv .venv
 
 ### 同一会话管理多个本地仓库
 
-使用 `--projects-config <projects.json 的绝对路径>` 启用多项目模式。`cairn_list({})` 与 `cairn_brief({})` 按项目分组输出；读单条 Issue、`cairn_find`、`cairn_pin` 和 `cairn_record` 均需指定 `project`。修改已有 Issue 时 `expect` 须使用 `project/ISSUE@版本`。
+使用 `--projects-config <projects.json 的绝对路径>`，将项目 ID 映射到各自已存在的数据目录。已有项目可以登记原目录，新项目可以从空目录开始。注册表在 MCP 启动时加载。
+
+```json
+{
+  "alpha": "D:/cairn-data/alpha",
+  "beta": "D:/cairn-data/beta"
+}
+```
+
+`cairn_list({})` 和 `cairn_brief({})` 按项目分组输出。只登记一个项目时可使用短工单 ID 和短 `expect`，输出会带项目名。
+
+登记多个项目后，`cairn_brief(issue="R-01")` 会读取唯一命中的工单。重号时返回候选，例如 `alpha/R-01` 和 `beta/R-01`，用完整 ID 即可选择。修改已有工单可用 `cairn_record(expect="alpha/R-01@2", text="更新")`，由 `expect` 确定项目、工单和版本。显式传入的项目和带项目前缀的引用必须一致。
+
+新建工单、查询资产、固定证据及没有工单引用的关键词搜索，需要显式选择 `project`。有工单、修订或提示词引用的查询及派发操作可以用带项目的引用，例如 `cairn_find(downstream="alpha/R-01@2")`。
 
 ## 回归测试
 

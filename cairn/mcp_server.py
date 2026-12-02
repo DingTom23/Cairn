@@ -13,6 +13,8 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, BeforeValidator, Field
 
+from cairn.models import ISSUE_ID, RECORD_REF
+
 CLI = Path(__file__).resolve().with_name("__main__.py")
 WRITE_STATUS = Literal["open", "active", "paused", "closed"]
 QUEUE_STATUS = Literal["open", "active", "paused", "closed", "all"]
@@ -76,7 +78,10 @@ INSTRUCTIONS = (
     "误标或失效的关系用 clear_relation 清除（重开被标重复/取代的 Issue 时须在同一次提交清除）；"
     "独立复核用 verify（confirmed/partial/rejected）配合 checked/unchecked；"
     "价值评估用 hypothesis_value/expected_value/finding_value/info_gain，避免因沉没成本在低 expected_value 方向空转。\n"
-    "7. 多项目模式下读取单条 Issue、search、pin、record 都要传 project。"
+    "7. 登记多个项目时，新建 Issue、仅有关键词的搜索和 pin 需要 project。"
+    "可通过带项目的 Issue、修订或提示词引用选项目。"
+    "cairn_brief 传短 ID 时会查找唯一命中，若重名则返回候选。"
+    "已有 Issue 写回可仅使用 Brief 返回的完整 expect 定位工单。"
     "配置资产目录的项目开研究 Issue 前，用 cairn_assets(query=..., build=...) 检查已有资产。"
     "新建时提交 asset_query 和 assets=[{ref, purpose}]，或提交 no_asset_reason 说明未选用原因。"
     "明确构建时用 build 填 ID，target 可附范围和备注。"
@@ -164,6 +169,36 @@ def local_ref(project: str | None, ref: str | None, *, qualified: bool = False) 
     return rest
 
 
+def _implicit_project(projects, command, options, positional):
+    if len(projects) == 1:
+        return next(iter(projects))
+    if command == "record" and (options.get("create") or options.get("feedback_for")):
+        raise ValueError("新建工单需要明确指定 project。")
+
+    ref = None
+    if command in ("brief", "record", "prompt"):
+        ref = options.get("expect") or positional
+    elif command == "find":
+        ref = options.get("downstream") or options.get("issue")
+    elif command == "mark-prompt":
+        ref = positional[0]
+    if ref and "/" in ref:
+        return ref.partition("/")[0]
+
+    if command == "brief" and positional:
+        if not ISSUE_ID.fullmatch(positional):
+            raise ValueError(f"无效的 Issue ID {positional!r}，示例 R-01。")
+        matches = [name for name, directory in sorted(projects.items())
+                   if (directory / "research" / positional / "000001.md").is_file()]
+        if not matches:
+            raise ValueError(f"找不到 Issue {positional}。")
+        if len(matches) > 1:
+            candidates = "、".join(f"{name}/{positional}" for name in matches)
+            raise ValueError(f"多个项目有工单 {positional}。请使用完整工单 ID：{candidates}。")
+        return matches[0]
+    return None
+
+
 def _validate_note_path(directory: Path, note_arg: str) -> Path:
     if "\n" in note_arg or "\r" in note_arg or len(note_arg) > 200:
         raise ValueError("note 仅接受项目内相对文件路径，内联正文请改用 text 参数。")
@@ -196,14 +231,17 @@ def create_server(root: Path, projects=None):
             return command_result(exit_code, stdout, stderr, project=project, error_text=error_text)
 
         try:
+            multiple_projects = projects is not None and len(projects) > 1
             if projects is None:
                 if project is not None:
                     raise ValueError("此 server 绑定单个目录，省略 project。")
                 directory = root
                 prefix = []
             else:
+                if project is None:
+                    project = _implicit_project(projects, command, options, positional)
                 if project not in projects:
-                    raise ValueError(f"请选择已登记的 project：{', '.join(sorted(projects))}。")
+                    raise ValueError(f"请选择已登记的 project，或使用带项目的引用：{', '.join(sorted(projects))}。")
                 directory = projects[project]
                 prefix = ["--project-id", project]
 
@@ -217,14 +255,19 @@ def create_server(root: Path, projects=None):
                 if options.get("watch_issue"):
                     options["watch_issue"] = [local_ref(project, ref) for ref in options["watch_issue"]]
                 if options.get("save"):
-                    options["expect"] = local_ref(project, options.get("expect"), qualified=projects is not None)
+                    options["expect"] = local_ref(project, options.get("expect"), qualified=multiple_projects)
             if command == "mark-prompt":
                 positional = (local_ref(project, positional[0]), positional[1])
             if command == "record":
                 creating = options.get("create") or options.get("feedback_for")
-                if projects is not None and not creating and not options["expect"]:
+                if multiple_projects and not creating and not options["expect"]:
                     raise ValueError("多项目写回需要 expect=project/ISSUE@版本。")
-                options["expect"] = local_ref(project, options["expect"], qualified=projects is not None)
+                options["expect"] = local_ref(project, options["expect"], qualified=multiple_projects)
+                if projects is not None and not creating and positional is None and options["expect"]:
+                    revision = RECORD_REF.fullmatch(options["expect"])
+                    if not revision:
+                        raise ValueError("expect 需要使用 Brief 返回的 ISSUE@版本。")
+                    positional = revision[1]
                 for key in ("on", "undo", "feedback_for", "duplicate_of", "superseded_by", "reviewed_ref", "recheck_of", "prompt_ref"):
                     options[key] = local_ref(project, options[key])
                 for list_key in ("ref", "blocked_by", "unblock"):
@@ -470,7 +513,8 @@ def create_server(root: Path, projects=None):
         """Create or update an Issue record, snapshot, tag operation, or tag undo.
 
         Create with create=true and title (omit issue to auto-allocate R-* or <prefix>-*, or pass feedback_for for F-*).
-        ALL modifications to existing Issues require expect=ISSUE@revision (or project/ISSUE@revision).
+        ALL modifications to existing Issues require expect from Brief. In project mode, it can also identify the Issue.
+        With multiple projects, use expect=project/ISSUE@revision for updates and project for new Issues.
         text is inline Markdown; note is strictly a project-relative file path.
         ref pins existing ISSUE@revision records in the same project and can cross Issues.
         With an asset catalog enabled, new research Issues require asset_query and assets or no_asset_reason.

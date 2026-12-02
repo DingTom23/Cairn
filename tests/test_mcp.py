@@ -270,27 +270,35 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 })
                 self.assertTrue(cross_prompt.isError)
                 self.assertIn("不匹配", cross_prompt.structuredContent["stderr"])
-                await self.tool(session, "save_prompt", project="alpha", issue="alpha/R-01", expect="alpha/R-01@1")
-                self.assertIn("尚未保存派发提示词", await self.tool(session, "prompt", project="beta", issue="beta/R-01"))
+                await self.tool(session, "save_prompt", issue="R-01", expect="alpha/R-01@1")
+                await self.tool(session, "mark_prompt", prompt_ref="alpha/PROMPT-R-01@1", status="ready")
+                self.assertIn("尚未保存派发提示词", await self.tool(session, "prompt", issue="beta/R-01"))
                 queue = await self.tool(session, "brief")
                 self.assertIn("## alpha\nalpha/R-01 [open]", queue)
                 self.assertIn("## beta\nbeta/R-01 [open]", queue)
+                ambiguous = await session.call_tool("cairn_brief", {"issue": "R-01"})
+                self.assertTrue(ambiguous.isError)
+                self.assertIn("alpha/R-01、beta/R-01", ambiguous.structuredContent["stderr"])
+                missing = await session.call_tool("cairn_brief", {"issue": "R-99"})
+                self.assertTrue(missing.isError)
+                self.assertIn("找不到 Issue R-99", missing.structuredContent["stderr"])
                 checks = (
-                    ({"issue": "R-01", "expect": "alpha/R-01@1", "next": "no project"}, "请选择"),
+                    ({"issue": "R-01", "expect": "R-01@1", "next": "no project"}, "请选择"),
+                    ({"issue": "alpha/R-02", "create": True, "title": "no project"}, "明确指定 project"),
                     ({"project": "gamma", "issue": "R-01", "next": "unknown project"}, "请选择"),
                     ({"project": "beta", "issue": "R-01", "expect": "alpha/R-01@1", "next": "wrong project"}, "不匹配"),
+                    ({"issue": "beta/R-01", "expect": "alpha/R-01@1", "next": "wrong issue project"}, "不匹配"),
                     ({"project": "beta", "issue": "R-01", "next": "no revision"}, "需要 expect"),
                 )
                 for args, expected in checks:
                     result = await session.call_tool("cairn_record", args)
                     self.assertTrue(result.isError, result)
                     self.assertIn(expected, result.structuredContent["stderr"])
-                detail = await session.call_tool("cairn_brief", {"project": "beta", "issue": "beta/R-01"})
+                detail = await session.call_tool("cairn_brief", {"issue": "beta/R-01"})
                 self.assertFalse(detail.isError)
                 self.assertEqual(detail.structuredContent["project"], "beta")
                 self.assertIn("读到 beta/R-01@1", detail.structuredContent["stdout"])
-                renamed = await self.tool(session, "record", project="alpha", issue="R-01",
-                                          expect="alpha/R-01@1", rename="alpha new title")
+                renamed = await self.tool(session, "record", expect="alpha/R-01@1", rename="alpha new title")
                 self.assertIn("alpha/R-01@2", renamed)
                 matches = await self.tool(session, "find", project="alpha", query="alpha new title")
                 self.assertIn("alpha/R-01@2", matches)
@@ -303,7 +311,7 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
 
                 await self.tool(session, "record", project="alpha", issue="R-01", expect="alpha/R-01@2",
                                 text="采用首条记录", ref=["alpha/R-01@1"])
-                downstream = await self.tool(session, "find", project="alpha", downstream="alpha/R-01@1")
+                downstream = await self.tool(session, "find", downstream="alpha/R-01@1")
                 self.assertIn("alpha/R-01@1 → alpha/R-01@3", downstream)
                 empty = await self.tool(session, "find", project="beta", downstream="beta/R-01@1")
                 self.assertIn("beta/R-01@1 无已登记的下游引用", empty)
@@ -318,7 +326,7 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                                 text="采用另一工单的记录", ref=["alpha/R-01@3"])
                 downstream = await self.tool(session, "find", project="alpha", downstream="alpha/R-01@1")
                 self.assertIn("alpha/R-01@1 → alpha/R-01@3 → alpha/UPX0-01@2", downstream)
-                self.assertIn("引用 `alpha/R-01@3`", await self.tool(session, "brief", project="alpha", issue="UPX0-01"))
+                self.assertIn("引用 `alpha/R-01@3`", await self.tool(session, "brief", issue="UPX0-01"))
                 cross_ref = await session.call_tool("cairn_record", {
                     "project": "alpha", "issue": "UPX0-01", "expect": "alpha/UPX0-01@2",
                     "ref": ["beta/R-01@1"],
@@ -331,6 +339,21 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 })
                 self.assertTrue(cross_rel.isError)
                 self.assertIn("不匹配", cross_rel.structuredContent["stderr"])
+
+    async def test_one_registered_project_accepts_unqualified_calls(self):
+        config = self.root / "projects.json"
+        config.write_text(json.dumps({"alpha": "."}), encoding="utf-8")
+        params = StdioServerParameters(command=sys.executable, args=["-I", str(SCRIPT), "--projects-config", str(config)])
+        async with stdio_client(params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                created = await self.tool(session, "record", create=True, title="Existing workflow")
+                self.assertIn("alpha/R-01@1", created)
+                self.assertIn("alpha/R-01@1", await self.tool(session, "brief", issue="R-01"))
+                updated = await self.tool(session, "record", issue="R-01", expect="R-01@1", text="普通追加")
+                self.assertIn("alpha/R-01@2", updated)
+                prompt = await self.tool(session, "save_prompt", issue="R-01", expect="R-01@2")
+                self.assertIn("alpha/PROMPT-R-01@1", prompt)
 
     async def test_single_project_list_prefix_dedup_note_relations_verify_value(self):
         async with stdio_client(self.server_params) as (reader, writer):
