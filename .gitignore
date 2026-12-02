@@ -2,5 +2,7 @@
 /research/
 /prompts/
 /.venv/
+/build/
+/*.egg-info/
 /.codex/config.toml
 __pycache__/

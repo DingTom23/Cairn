@@ -1,10 +1,21 @@
 # Cairn
 
-用同一个 Issue ID 在本地 Agent 会话之间交接研究。需要 Python 3.10+ 和支持硬链接的记录目录，例如 NTFS。每次 `record` 在 `research/<Issue ID>/` 追加一个 Markdown 文件，并返回 `ISSUE@版本` 和文件路径。`research/` 是本机数据，当前仓库将其忽略。项目目录默认是脚本所在目录，可用 `python -I research.py --root <项目目录> ...` 指定。exFAT 上的写入失败时会提示切换目录。
+用同一个 Issue ID 在本地 Agent 会话之间交接研究。需要 Python 3.10+ 和支持硬链接的记录目录，例如 NTFS。每次 `record` 在 `research/<Issue ID>/` 追加一个 Markdown 文件，并返回 `ISSUE@版本` 和文件路径。`research/` 是本机数据，当前仓库将其忽略。`cairn` 默认使用当前工作目录，可用 `cairn --root <项目目录> ...` 指定。exFAT 上的写入失败时会提示切换目录。
+
+## 安装
+
+在仓库目录下，用项目的 Python 环境安装。
+
+```powershell
+python -m pip install .
+cairn list
+```
+
+直接从源码运行可用 `python -m cairn list`。兼容入口 `python -I research.py list` 仍以脚本所在的项目为默认根目录。
 
 ## 包结构
 
-核心逻辑位于 `cairn/` 包内，根目录脚本为兼容 `python -I` 的薄入口：
+核心逻辑位于 `cairn/` 包内。
 
 - `cairn/errors.py`：领域与来源异常（`CairnError`、`JournalError`、`SourceError`）
 - `cairn/models.py`：常量、数据模型 `Entry`、有效状态推导（`effective_relations`、`latest_verification`、`effective_value`）
@@ -18,10 +29,10 @@
 ## 核心命令
 
 ```powershell
-python -I research.py list
-python -I research.py record --create --prefix UPX0 --title '确认导入记录的排序规则' --status active --expected-value high --next '对照两份导出样本'
-python -I research.py brief UPX0-01
-python -I research.py find '导出样本' --issue UPX0-01
+cairn list
+cairn record --create --prefix UPX0 --title '确认导入记录的排序规则' --status active --expected-value high --next '对照两份导出样本'
+cairn brief UPX0-01
+cairn find '导出样本' --issue UPX0-01
 ```
 
 - `list` 全量枚举已有工单（ID、状态、标题、关系/验收/价值徽章及最新版本），默认不截断。可用 `--status`、`--prefix`、`--feedback`、`--limit` 过滤。开单前应先看全量，防止撞车或重复立项。
@@ -32,10 +43,10 @@ python -I research.py find '导出样本' --issue UPX0-01
 ## 接手、写回、关系与验收
 
 ```powershell
-python -I research.py brief
-python -I research.py record R-01 --expect R-01@1 --text '首批样本都可读' --next '比较第二批样本' --ref R-01@1
-python -I research.py record --feedback-for R-01 --title '反馈标题' --text '复现步骤、实际行为、期望行为'
-python -I research.py brief --feedback
+cairn brief
+cairn record R-01 --expect R-01@1 --text '首批样本都可读' --next '比较第二批样本' --ref R-01@1
+cairn record --feedback-for R-01 --title '反馈标题' --text '复现步骤、实际行为、期望行为'
+cairn brief --feedback
 ```
 
 - `brief` 队列默认显示 `open` 和 `active`（按 `active` 优先、同状态内按 `--expected-value` 从高到低排序）。用 `--status paused` 或 `--status all` 查看其他状态。`record --status paused/closed` 须带暂停原因、恢复条件或结论/关系。
@@ -46,7 +57,7 @@ python -I research.py brief --feedback
 - **清除误标关系**：`--clear-relation duplicate_of|superseded_by|blocked_by`（可重复，`blocked_by` 清空全部阻塞）。重复/取代指向若会形成环（A→B→A）则拒绝写入，并提示先清除对方的旧关系。仍挂着重复或取代关系的 Issue 不能切回 `open`/`active`，需要在同一次提交里清除：
 
   ```powershell
-  python -I research.py record R-02 --expect R-02@2 --status open --clear-relation duplicate_of --text '关系方向反了，本单才是正主'
+  cairn record R-02 --expect R-02@2 --status open --clear-relation duplicate_of --text '关系方向反了，本单才是正主'
   ```
 - **独立验收记录**：`--verify confirmed|partial|rejected` 配合 `--checked`（或 `--evidence`）与 `--unchecked`。`partial` 必填 `--unchecked` 说明未验残余；`rejected` 须用 `--unchecked`、`--counterexample` 或正文说明驳回理由。
 - `--verify` 把审阅范围存为 `verification.reviewed_ref`。用 `--reviewed-ref R-01@2` 明确指定；当前只有一条判断时可自动绑定。没有判断时绑定最新普通记录，同次写判断与验收时绑定该次记录。历史验收缺少该字段时显示「审阅版本未登记」。
@@ -76,9 +87,9 @@ python -I research.py brief --feedback
 `entry` 可用绝对路径或项目相对路径。`verified_by` 可省略，`applies_to` 为空时显示范围待核。需要固定实际产物时可登记 `sha256` 或 `git_commit`。Cairn 展示入口和登记内容，入口的使用由接手者决定。
 
 ```powershell
-python -I research.py assets 'UI 名称' --build build-a
-python -I research.py record --create --title '定位界面入口' --target 'build-a（已上线）' --build build-a --asset-query 'UI 名称' --asset 'ASSET-UI-NAMES@1=查询界面名称' --next '打开索引检索名称'
-python -I research.py record --create --title '核对另一版本的入口' --target 'build-b（候选）' --build build-b --asset-query 'UI 名称' --no-asset-reason '现有资产只验过 build-a'
+cairn assets 'UI 名称' --build build-a
+cairn record --create --title '定位界面入口' --target 'build-a（已上线）' --build build-a --asset-query 'UI 名称' --asset 'ASSET-UI-NAMES@1=查询界面名称' --next '打开索引检索名称'
+cairn record --create --title '核对另一版本的入口' --target 'build-b（候选）' --build build-b --asset-query 'UI 名称' --no-asset-reason '现有资产只验过 build-a'
 ```
 
 - 项目创建 `research/assets.json` 后，新建研究 Issue 必须提交 `--asset-query`，再用 `--asset` 声明固定版本和本单用途，或用 `--no-asset-reason` 解释空清单。开单时 Cairn 执行查询并保存候选引用。仅含 `{"assets":[]}` 的目录也会启用检查。无目录的旧项目仍可照常开单，反馈工单沿用原入口。
@@ -87,16 +98,16 @@ python -I research.py record --create --title '核对另一版本的入口' --ta
 - MCP 用 `cairn_assets(query="UI 名称", build="build-a")` 查询。开单用 `cairn_record` 的 `build`、`asset_query`、`assets=[{"ref":"ASSET-UI-NAMES@1","purpose":"查询界面名称"}]` 或 `no_asset_reason`。多项目模式下用 `project` 指定资产目录所属项目。
 - 汇报时用 `--asset-usage 'ASSET-UI-NAMES@1:used=查到显示名称'` 或 `--asset-usage 'ASSET-UI-NAMES@1:skipped=只覆盖旧构建'`。MCP 对应 `asset_usage=[{"ref":"ASSET-UI-NAMES@1","outcome":"used","reason":"查到显示名称"}]`。用本单已声明的固定版本，或同次用 `--asset` 补声明。本次完全未使用可写 `--no-asset-used-reason`（MCP `no_asset_used_reason`）。Brief 在计划资产下面显示实际使用记录。
 
-对登记了 `sha256` 的单文件资产，用 `python -I research.py assets ASSET-UI-NAMES@1 --check-hash` 或 `cairn_assets(query="ASSET-UI-NAMES@1", check_hash=true)` 读取入口文件并核验。返回 `verified`、`hash_mismatch`、`missing`、`no_hash`、`not_file` 或 `unreadable`，只有 `verified` 返回退出码 0。普通查询展示登记值，派发队列沿用资产版本检查。
+对登记了 `sha256` 的单文件资产，用 `cairn assets ASSET-UI-NAMES@1 --check-hash` 或 `cairn_assets(query="ASSET-UI-NAMES@1", check_hash=true)` 读取入口文件并核验。返回 `verified`、`hash_mismatch`、`missing`、`no_hash`、`not_file` 或 `unreadable`，只有 `verified` 返回退出码 0。普通查询展示登记值，派发队列沿用资产版本检查。
 
 ## 派发提示词
 
 项目根目录单独放置 `prompts/templates/<名称>.md` 和 `prompts/issues/<Issue ID>/<版本>.md`。模板是普通 Markdown，默认使用内置模板，也可用本地 `default.md` 覆盖。保存时把模板正文、工单目标、下一步、已选资产和使用回执写入一份新的提示词版本。
 
 ```powershell
-python -I research.py prompt R-02 --preview --template review --from-ref R-01@2
-python -I research.py prompt R-02 --save --expect R-02@1 --template review --from-ref R-01@2
-python -I research.py prompt R-02
+cairn prompt R-02 --preview --template review --from-ref R-01@2
+cairn prompt R-02 --save --expect R-02@1 --template review --from-ref R-01@2
+cairn prompt R-02
 ```
 
 先创建或选择目标 Issue。`--from-ref` 指向作为来源的确切修订，可跨同一项目的 Issue。`--instructions` 可补本次派发的要求。预览是只读的，保存需要最新的 `--expect`。默认读取最新提示词，`--revision` 可读指定版本。
@@ -106,11 +117,11 @@ MCP 使用 `cairn_prompt(issue="R-02", preview=true)` 预览，`cairn_save_promp
 ### 派发与交单
 
 ```powershell
-python -I research.py mark-prompt PROMPT-R-02@1 ready
-python -I research.py mark-prompt PROMPT-R-02@1 dispatched --recipient '执行者'
-python -I research.py record R-02 --expect R-02@1 --prompt-ref PROMPT-R-02@1 --dispatch-event started
-python -I research.py record R-02 --expect R-02@2 --prompt-ref PROMPT-R-02@1 --dispatch-event done --asset-usage 'ASSET-UI-NAMES@1:used=查到名称'
-python -I research.py prompt --status in-flight
+cairn mark-prompt PROMPT-R-02@1 ready
+cairn mark-prompt PROMPT-R-02@1 dispatched --recipient '执行者'
+cairn record R-02 --expect R-02@1 --prompt-ref PROMPT-R-02@1 --dispatch-event started
+cairn record R-02 --expect R-02@2 --prompt-ref PROMPT-R-02@1 --dispatch-event done --asset-usage 'ASSET-UI-NAMES@1:used=查到名称'
+cairn prompt --status in-flight
 ```
 
 每个提示词版本有独立的 `PROMPT-ISSUE@版本` 引用。实际派发后，用 `mark-prompt`（MCP `cairn_mark_prompt`）登记接收人。默认从已选资产固定 `assets_required`，保存时也可用重复的 `--require-asset` 指定所需子集。交单的 `done` 检查带同一 `prompt_ref` 的必需资产回执，漏填即拒绝，填 `skipped` 及原因可交单并提示跳过。执行者可以自行检索其他资产，交单时同时用 `--asset`（MCP `assets`）补登记并用 `--asset-usage`（MCP `asset_usage`）汇报用法。Issue 状态沿用原工单。
@@ -136,9 +147,9 @@ python -I research.py prompt --status in-flight
 含 `*`、`?` 或 `[` 的条目按 glob 处理；Windows 上匹配不区分大小写。
 
 ```powershell
-python -I research.py find '排序规则' --source lab --pin --limit 5
-python -I research.py pin notes/exports.md 12-14 --source lab
-python -I research.py brief R-01 --check-evidence
+cairn find '排序规则' --source lab --pin --limit 5
+cairn pin notes/exports.md 12-14 --source lab
+cairn brief R-01 --check-evidence
 ```
 
 - `find --source --pin` 固定命中行，直接 `pin <文件> <行号或区间> --source <来源>` 固定指定行。将返回的完整 `@lab/notes/exports.md#L12-L14 (excerpt-sha256=...)` 用引号括起来传给 `record --evidence`。写入时核对片段摘要，并把原文复制到 Issue 记录中。行不存在、超出来源范围或 pin 后片段变化时拒绝写入。
@@ -148,15 +159,15 @@ python -I research.py brief R-01 --check-evidence
 
 写新判断时，用 `record --ref R-01@2` 或 `cairn_record(ref=["R-01@2"])` 登记它实际采用的上游记录。`--ref` 可以跨同一项目内的 Issue，通过存在性校验后保存固定的 `ISSUE@版本`。引用目标须是普通记录。多项目 MCP 可传本项目限定引用，如 `alpha/R-01@2`。
 
-用 `python -I research.py find --downstream R-01@2` 或 `cairn_find(downstream="R-01@2")` 反查项目内通过 `refs` 直接或间接引用它的记录。输出包括记录号、目标和一条最短引用路径，直接引用排在间接引用之前。用 `--limit` 或 MCP 的 `limit` 控制条数。起点存在但没有下游时返回「无已登记的下游引用」，起点无效时返回错误。
+用 `cairn find --downstream R-01@2` 或 `cairn_find(downstream="R-01@2")` 反查项目内通过 `refs` 直接或间接引用它的记录。输出包括记录号、目标和一条最短引用路径，直接引用排在间接引用之前。用 `--limit` 或 MCP 的 `limit` 控制条数。起点存在但没有下游时返回「无已登记的下游引用」，起点无效时返回错误。
 
 Brief 显示跨单引用原来的版本。如果来源工单后来在同一判断范围有更新，会额外提示较新的修订。Issue 级判断和各构建分别比较。提示供接手者核对，引用仍固定在原修订。`brief --at` 只显示快照原有的固定引用。反查只读取显式登记的 `refs`，沿上游打标的 `--chain` 仍在当前 Issue 内操作。
 
 ### 维护历史引用
 
 ```powershell
-python -I research.py repair refs R-02@4 --add R-01@2
-python -I research.py repair refs R-02@4 --add R-01@2 --apply --expect-sha256 '<预览的当前 SHA-256>' --reason '补录实际采信的记录'
+cairn repair refs R-02@4 --add R-01@2
+cairn repair refs R-02@4 --add R-01@2 --apply --expect-sha256 '<预览的当前 SHA-256>' --reason '补录实际采信的记录'
 ```
 
 `repair refs` 默认预览。可以重复传 `--add` 或 `--remove`，执行需要 `--apply`、预览中的当前哈希和修复原因。目标修订已被快照覆盖时，显式加 `--force`。入口限本地 CLI，沿用运行命令的本机账号权限。
@@ -166,13 +177,13 @@ python -I research.py repair refs R-02@4 --add R-01@2 --apply --expect-sha256 '<
 ## 交接快照与标签
 
 ```powershell
-python -I research.py record R-01 --expect R-01@2 --snapshot before-scan
-python -I research.py record R-01 --expect R-01@3 --snapshot
-python -I research.py brief R-01 --since before-scan
-python -I research.py brief R-01 --at before-scan
-python -I research.py record R-01 --expect R-01@3 --tag needs-recheck --on R-01@2 --chain
-python -I research.py record R-01 --expect R-01@4 --tag needs-recheck --on R-01@1
-python -I research.py record R-01 --expect R-01@5 --undo '<整链打标返回的操作 ID>' --reason '撤回此次批量选择'
+cairn record R-01 --expect R-01@2 --snapshot before-scan
+cairn record R-01 --expect R-01@3 --snapshot
+cairn brief R-01 --since before-scan
+cairn brief R-01 --at before-scan
+cairn record R-01 --expect R-01@3 --tag needs-recheck --on R-01@2 --chain
+cairn record R-01 --expect R-01@4 --tag needs-recheck --on R-01@1
+cairn record R-01 --expect R-01@5 --undo '<整链打标返回的操作 ID>' --reason '撤回此次批量选择'
 ```
 
 `--snapshot` 保存当时的记录引用和 SHA-256，散列按 LF 计算。省略名称时自动命名为 `auto-<日期>-v<版本>` 并打印出来（MCP 传 `snapshot=true`）。`brief` 默认比较最新快照，汇总此后登记的目标、判断、反例、对象映射、关系、验收、价值与下一步变化。`--at` 读快照当时的视图。
@@ -184,8 +195,8 @@ python -I research.py record R-01 --expect R-01@5 --undo '<整链打标返回的
 ## 本地 WebUI
 
 ```powershell
-python -I research.py web
-python -I research.py --root D:/path/to/project web --port 8765
+cairn web
+cairn --root D:/path/to/project web --port 8765
 ```
 
 浏览器打开 `http://127.0.0.1:8765`。WebUI 使用同一份 `research/`，提供工单筛选、交接简报、修订历史、已固定的证据片段及 SHA‑256。引用链从左向右连接明确登记的 `refs`，跨单边用虚线表示，点节点可跳到对应工单的具体修订。「本单与近邻」显示和当前 Issue 直接相连的关系，「所选记录的下游」显示该修订在整个项目里的下游链。
@@ -194,14 +205,27 @@ python -I research.py --root D:/path/to/project web --port 8765
 
 ## 本地 MCP
 
-`research_mcp.py` 由客户端通过 `stdio` 启动，并调用 `research.py` 执行命令。`--root` 固定 server 使用的项目目录。安装依赖时使用和客户端启动命令相同的 Python 环境。原 CLI 无需安装 MCP 依赖。
+在仓库目录安装 MCP 依赖和命令。
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+.\.venv\Scripts\python.exe -m pip install ".[mcp]"
 ```
 
-macOS 或 Linux 的虚拟环境解释器路径为 `.venv/bin/python`。
+把虚拟环境中 `cairn-mcp` 的绝对路径填入客户端的 `command`。Windows 使用 `.venv/Scripts/cairn-mcp.exe`，macOS 和 Linux 使用 `.venv/bin/cairn-mcp`。示例配置如下。
+
+```json
+{
+  "mcpServers": {
+    "cairn": {
+      "command": "D:/path/to/Cairn/.venv/Scripts/cairn-mcp.exe",
+      "args": ["--root", "D:/path/to/Cairn"]
+    }
+  }
+}
+```
+
+`--root` 明确指定数据目录。客户端使用 `stdio` 连接，错误文本会显示工具名和问题，完整诊断在结构化 `stderr`。现有的 `python -I research_mcp.py --root ...` 配置也可以继续使用。
 
 | 工具 | 入参示例 | 行为 |
 | --- | --- | --- |

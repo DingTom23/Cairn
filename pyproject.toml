@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cairn-local"
+version = "0.1.0"
+description = "Local issue-driven research journal"
+readme = "README.md"
+requires-python = ">=3.10"
+dynamic = ["optional-dependencies"]
+
+[project.scripts]
+cairn = "cairn.cli:console_main"
+cairn-mcp = "cairn.mcp_server:console_main"
+
+[tool.setuptools]
+packages = ["cairn"]
+
+[tool.setuptools.dynamic.optional-dependencies]
+mcp = { file = ["requirements-mcp.txt"] }
+
+[tool.setuptools.package-data]
+cairn = ["web_assets/*.css", "web_assets/*.js"]

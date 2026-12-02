@@ -244,7 +244,13 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(result.isError, result)
                     self.assertEqual(result.structuredContent["exit_code"], code)
                     self.assertIn(message, result.structuredContent["stderr"])
+                    self.assertTrue(result.content[0].text.startswith(f"{name}: "))
                     self.assertIn(message, result.content[0].text)
+                invalid_limit = await session.call_tool("cairn_prompt", {"limit": 0})
+                self.assertTrue(invalid_limit.isError)
+                self.assertEqual(invalid_limit.structuredContent["exit_code"], 2)
+                self.assertIn("usage: cairn prompt", invalid_limit.structuredContent["stderr"])
+                self.assertEqual(invalid_limit.content[0].text, "cairn_prompt: limit 需要正整数。")
                 self.assertIn("读到 R-01@2", await self.tool(session, "brief", issue="R-01"))
 
     async def test_multi_project_queue_and_write_isolation(self):

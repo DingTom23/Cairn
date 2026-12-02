@@ -44,9 +44,9 @@ def asset_outcome(value: str) -> tuple[str, str, str]:
     return ref.strip(), outcome, detail.strip()
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Cairn 本地研究日志")
-    parser.add_argument("--root", type=Path, default=ROOT, help="项目目录，默认使用脚本所在目录")
+def build_parser(*, default_root=ROOT) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="cairn", description="Cairn 本地研究日志")
+    parser.add_argument("--root", type=Path, default=default_root, help="项目目录（默认 %(default)s）")
     parser.add_argument("--project-id", help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -193,8 +193,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv=None) -> int:
-    parser = build_parser()
+def main(argv=None, *, default_root=ROOT) -> int:
+    parser = build_parser(default_root=default_root)
     args = parser.parse_args(argv)
     args.root = args.root.resolve()
     try:
@@ -243,6 +243,12 @@ def main(argv=None) -> int:
                 raise CairnError(f"找不到 Issue {args.issue}。")
             return 0 if brief(args, entries) else 1
     except (CairnError, OSError, UnicodeError) as error:
-        print(f"research: {error}", file=sys.stderr)
+        print(f"cairn: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def console_main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    return main(default_root=Path.cwd())

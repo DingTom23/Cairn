@@ -13,7 +13,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, BeforeValidator, Field
 
-CLI = Path(__file__).resolve().parents[1] / "research.py"
+CLI = Path(__file__).resolve().with_name("__main__.py")
 WRITE_STATUS = Literal["open", "active", "paused", "closed"]
 QUEUE_STATUS = Literal["open", "active", "paused", "closed", "all"]
 DISPATCH_STATUS = Literal["draft", "ready", "dispatched", "in-flight", "done", "stale"]
@@ -98,13 +98,27 @@ class CommandOutput(BaseModel):
 ToolResult = Annotated[CallToolResult, CommandOutput]
 
 
-def command_result(exit_code, stdout="", stderr="", *, project=None):
+def command_result(exit_code, stdout="", stderr="", *, project=None, error_text=None):
     output = CommandOutput(project=project, exit_code=exit_code, stdout=stdout, stderr=stderr)
     return CallToolResult(
-        content=[TextContent(type="text", text=stream.rstrip()) for stream in (stdout, stderr) if stream],
+        content=[TextContent(type="text", text=stream.rstrip())
+                 for stream in (stdout, error_text if error_text is not None else stderr) if stream],
         structuredContent=output.model_dump(),
         isError=exit_code != 0,
     )
+
+
+def _command_error(exit_code, stderr):
+    lines = stderr.rstrip().splitlines()
+    if exit_code == 2 and lines:
+        _, separator, message = lines[-1].partition(": error: ")
+        if separator:
+            return re.sub(r"^argument --([a-z-]+): ",
+                          lambda match: match[1].replace("-", "_") + " ", message)
+    for index, line in enumerate(lines):
+        if line.startswith("cairn: "):
+            return "\n".join([line.removeprefix("cairn: "), *lines[index + 1:]])
+    return "命令执行失败，详见 stderr。"
 
 
 def command_args(options, positional):
@@ -173,6 +187,14 @@ def create_server(root: Path, projects=None):
     read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
     async def invoke(command, options, positional, project):
+        tool = "cairn_save_prompt" if command == "prompt" and options.get("save") else f"cairn_{command.replace('-', '_')}"
+
+        def result(exit_code, stdout="", stderr="", *, summary=None):
+            error_text = None
+            if exit_code != 0 and (stderr or not stdout):
+                error_text = f"{tool}: {summary or _command_error(exit_code, stderr)}"
+            return command_result(exit_code, stdout, stderr, project=project, error_text=error_text)
+
         try:
             if projects is None:
                 if project is not None:
@@ -211,7 +233,7 @@ def create_server(root: Path, projects=None):
                 if options["note"] is not None:
                     options["note"] = _validate_note_path(directory, options["note"])
         except (OSError, RuntimeError, ValueError) as error:
-            return command_result(None, stderr=str(error), project=project)
+            return result(None, stderr=str(error), summary=str(error))
 
         argv = [
             sys.executable, "-I", str(CLI), "--root", str(directory), *prefix, command,
@@ -230,10 +252,11 @@ def create_server(root: Path, projects=None):
             )
         except subprocess.TimeoutExpired:
             hint = "。写回前先查 Brief 确认是否已提交" if command == "record" else ""
-            return command_result(None, stderr=f"{command} 超过 {TIMEOUT_SECONDS} 秒{hint}。", project=project)
+            detail = f"超过 {TIMEOUT_SECONDS} 秒{hint}。"
+            return result(None, stderr=f"{command} {detail}", summary=detail)
         except (OSError, ValueError) as error:
-            return command_result(None, stderr=f"无法运行 Cairn CLI：{error}", project=project)
-        return command_result(completed.returncode, completed.stdout, completed.stderr, project=project)
+            return result(None, stderr=f"无法运行 Cairn CLI：{error}", summary="无法启动 Cairn 命令，详见 stderr。")
+        return result(completed.returncode, completed.stdout, completed.stderr)
 
     async def fan_out(command, options):
         names = sorted(projects)
@@ -246,7 +269,12 @@ def create_server(root: Path, projects=None):
             f"{name}: {result.structuredContent['stderr']}"
             for name, result in zip(names, results) if result.structuredContent["stderr"]
         )
-        return command_result(int(any(result.isError for result in results)), stdout, stderr)
+        error_text = "\n".join(
+            f"{name}: {result.content[-1].text}"
+            for name, result in zip(names, results) if result.structuredContent["stderr"] or
+            (result.isError and not result.structuredContent["stdout"])
+        )
+        return command_result(int(any(result.isError for result in results)), stdout, stderr, error_text=error_text)
 
     @server.tool(annotations=read_only)
     async def cairn_brief(
@@ -475,13 +503,13 @@ def create_server(root: Path, projects=None):
     return server
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Cairn 本地 stdio MCP server")
+def main(*, default_root=None) -> None:
+    parser = argparse.ArgumentParser(prog="cairn-mcp", description="Cairn 本地 stdio MCP server")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--root", type=Path, help="绑定的单项目目录，默认脚本所在目录")
+    mode.add_argument("--root", type=Path, help="绑定的单项目目录")
     mode.add_argument("--projects-config", type=Path, help="登记多个本地项目的 JSON 文件")
     args = parser.parse_args()
-    root = (args.root or CLI.parent).resolve()
+    root = (args.root or default_root or CLI.parent.parent).resolve()
     try:
         projects = load_projects(args.projects_config.resolve()) if args.projects_config else None
         if projects is None and not root.is_dir():
@@ -489,3 +517,7 @@ def main() -> None:
     except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
     create_server(root, projects).run(transport="stdio")
+
+
+def console_main() -> None:
+    main(default_root=Path.cwd())
