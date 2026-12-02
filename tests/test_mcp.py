@@ -342,18 +342,18 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_registered_project_accepts_unqualified_calls(self):
         config = self.root / "projects.json"
-        config.write_text(json.dumps({"alpha": "."}), encoding="utf-8")
+        config.write_text(json.dumps({"FallenDoll": "."}), encoding="utf-8")
         params = StdioServerParameters(command=sys.executable, args=["-I", str(SCRIPT), "--projects-config", str(config)])
         async with stdio_client(params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 created = await self.tool(session, "record", create=True, title="Existing workflow")
-                self.assertIn("alpha/R-01@1", created)
-                self.assertIn("alpha/R-01@1", await self.tool(session, "brief", issue="R-01"))
+                self.assertIn("FallenDoll/R-01@1", created)
+                self.assertIn("FallenDoll/R-01@1", await self.tool(session, "brief", issue="R-01"))
                 updated = await self.tool(session, "record", issue="R-01", expect="R-01@1", text="普通追加")
-                self.assertIn("alpha/R-01@2", updated)
+                self.assertIn("FallenDoll/R-01@2", updated)
                 prompt = await self.tool(session, "save_prompt", issue="R-01", expect="R-01@2")
-                self.assertIn("alpha/PROMPT-R-01@1", prompt)
+                self.assertIn("FallenDoll/PROMPT-R-01@1", prompt)
 
     async def test_single_project_list_prefix_dedup_note_relations_verify_value(self):
         async with stdio_client(self.server_params) as (reader, writer):

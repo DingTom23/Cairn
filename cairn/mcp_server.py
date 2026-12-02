@@ -149,7 +149,7 @@ def load_projects(path: Path):
         raise ValueError("projects.json 需要非空的项目 ID 到目录的映射。")
     projects = {}
     for name, directory in data.items():
-        if not re.fullmatch(r"[a-z][a-z0-9-]*", name) or not isinstance(directory, str) or not directory.strip():
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", name) or not isinstance(directory, str) or not directory.strip():
             raise ValueError(f"无效的项目配置：{name!r}。")
         root = (path.parent / directory).resolve()
         if not root.is_dir() or root in projects.values():
