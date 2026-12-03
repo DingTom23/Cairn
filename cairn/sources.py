@@ -165,9 +165,10 @@ def excerpt_locator(name, relative, first, last, text):
     return f"@{name}/{relative}#L{first}{range_suffix} (excerpt-sha256={excerpt_digest(text)})"
 
 
-def source_for(sources, name):
+def source_for(sources, name, *, project=None):
     if name not in sources:
-        raise SourceError(f"找不到来源 {name!r}，检查 research/sources.json。")
+        config = (project if project is not None else Path()) / "research" / "sources.json"
+        raise SourceError(f"找不到来源 {name!r}，检查所选项目的来源配置 {config}。")
     return sources[name]
 
 
@@ -176,7 +177,7 @@ def pin_excerpt(project, name, relative, lines):
     if not match:
         raise SourceError("行号用正整数或区间，例如 42 或 42-45。")
     first, last = (int(value or match[1]) for value in match.groups())
-    path = source_for(load_sources(project), name).locate(relative)
+    path = source_for(load_sources(project), name, project=project).locate(relative)
     return excerpt_locator(name, relative, first, last, read_excerpt(path, first, last))
 
 
@@ -191,7 +192,7 @@ def capture_excerpts(project, locators):
         if not match:
             raise SourceError(f"证据片段定位器无效：{locator}")
         name, relative, first, last, digest = match.groups()
-        path = source_for(sources, name).locate(relative)
+        path = source_for(sources, name, project=project).locate(relative)
         excerpt = read_excerpt(path, int(first), int(last or first))
         if excerpt_digest(excerpt) != digest.lower():
             raise SourceError(f"证据片段与 pin 时不一致：{locator}。核对原文后重新 pin。")
@@ -200,7 +201,7 @@ def capture_excerpts(project, locators):
 
 
 def find_notes(project, name, query, limit, *, pin=False):
-    source = source_for(load_sources(project), name)
+    source = source_for(load_sources(project), name, project=project)
     print(f"来源 {name} · {source.root}")
     seen = set()
     shown = 0

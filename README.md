@@ -132,6 +132,8 @@ cairn prompt --status in-flight
 
 ## 搜索和固定证据
 
+多项目 MCP 先选工单的 `project`。MCP 启动说明会列出每个项目实际读取的 `research/sources.json`。在那个文件里登记来源，`cairn_pin(project="alpha", source="lab", path="notes/exports.md", lines="12-14")` 会按 `lab` 的 `root` 解析相对路径。把完整返回值传给同一项目的 `cairn_record.evidence`，再用 `cairn_brief(check_evidence=true)` 核验。
+
 在 `research/sources.json` 登记只读来源。`paths` 的每一项可以是文件、目录或 glob（`*`、`?`、`[...]`、跨目录的 `**`）；可选的 `exclude` 用同样的写法排除子集。下面的配置允许搜索 `notes/` 下任意层级的 Markdown（新笔记无需逐个登记），但不包括 `notes/archive/`。`root` 可以是绝对路径或相对项目根目录；所有路径都限制在 `root` 内，含 `..` 或绝对路径的条目会被拒绝。
 
 ```json
@@ -145,6 +147,8 @@ cairn prompt --status in-flight
 ```
 
 含 `*`、`?` 或 `[` 的条目按 glob 处理；Windows 上匹配不区分大小写。
+
+`find --source` 搜索允许范围内的 Markdown。`pin` 按文件和行号读取允许范围内的 UTF-8 文本，也可以固定脚本或 JSON 的片段。
 
 ```powershell
 cairn find '排序规则' --source lab --pin --limit 5

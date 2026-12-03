@@ -46,6 +46,7 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 init_result = await session.initialize()
                 for expected_instr in ("cairn_list", "open", "active", "paused", "closed", "text", "note"):
                     self.assertIn(expected_instr, init_result.instructions)
+                self.assertIn(str(self.root.resolve() / "research" / "sources.json"), init_result.instructions)
                 tools = {item.name: item for item in (await session.list_tools()).tools}
                 self.assertEqual(set(tools), {"cairn_brief", "cairn_list", "cairn_find", "cairn_pin", "cairn_record",
                                               "cairn_assets", "cairn_prompt", "cairn_save_prompt", "cairn_mark_prompt"})
@@ -261,7 +262,16 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
         params = StdioServerParameters(command=sys.executable, args=["-I", str(SCRIPT), "--projects-config", str(config)])
         async with stdio_client(params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
-                await session.initialize()
+                initialized = await session.initialize()
+                for project, folder in (("alpha", "checkout a"), ("beta", "checkout b")):
+                    path = self.root.resolve() / folder / "research" / "sources.json"
+                    self.assertIn(f"project={project!r} · {path}", initialized.instructions)
+                missing_source = await session.call_tool("cairn_pin", {
+                    "project": "beta", "source": "lab", "path": "notes/sample.md", "lines": 1,
+                })
+                self.assertTrue(missing_source.isError)
+                self.assertIn(str(self.root.resolve() / "checkout b" / "research" / "sources.json"),
+                              missing_source.structuredContent["stderr"])
                 for project in ("alpha", "beta"):
                     created = await self.tool(session, "record", project=project, create=True, title=f"{project} title")
                     self.assertIn(f"{project}/R-01@1", created)
