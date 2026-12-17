@@ -12,16 +12,11 @@ from cairn.models import (
     STATUSES,
     VALUE_ORDER,
     Entry,
+    IssueState,
     active_tags,
     build_for_target,
     current_target,
-    effective_relations,
-    effective_value,
-    latest_field,
-    latest_reopen,
-    latest_verification,
     recheck_origin,
-    verification_pending,
 )
 from cairn.sources import describe_evidence, find_notes, load_sources
 from cairn.store import (
@@ -31,10 +26,12 @@ from cairn.store import (
     entry_by_ref,
     issue_ids,
     read_issue,
+    read_state,
+    scan_issues,
     reference_edges,
     reference_issue,
     reference_updates,
-    reverse_relations,
+    relation_index,
     snapshot_index,
 )
 
@@ -86,21 +83,20 @@ def scope_label(entry: Entry, target: str | None) -> str:
     return f"其他目标 {scope}"
 
 
-def format_issue_badges(entries: list[Entry]) -> str:
+def format_issue_badges(state: IssueState) -> str:
     badges: list[str] = []
-    rel = effective_relations(entries)
+    rel, val = state.relations, state.value
     if rel["duplicate_of"]:
         badges.append(f"[dup→{rel['duplicate_of']}]")
     if rel["superseded_by"]:
         badges.append(f"[sup→{rel['superseded_by']}]")
     if rel["blocked_by"]:
         badges.append(f"[blocked:{','.join(rel['blocked_by'])}]")
-    ver = latest_verification(entries)
-    if verification_pending(entries, ver, latest_reopen(entries)):
+    ver = state.review
+    if state.pending:
         badges.append("[待复核]")
     elif ver:
         badges.append(f"[ver:{ver.data['verification']['verdict']}]")
-    val = effective_value(entries)
     if val.get("finding"):
         badges.append(f"[find:{val['finding']}]")
     elif val.get("expected"):
@@ -206,30 +202,35 @@ def _show_changes(entries: list[Entry], start: int, limit: int, emit) -> None:
         emit("没有记录到判断、反例、目标、对象映射或下一步的变化。")
 
 
-def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool:
+def brief(args, entries: list[Entry], *, output=None, error_output=None, journals=None, states=None) -> bool:
     emit = partial(print, file=output)
     project_id = getattr(args, "project_id", None)
     if args.at:
-        entries = entries[:snapshot_index(entries, args.at)]
+        index = snapshot_index(entries, args.at)
+        statuses = entries[index].data.get("relation_statuses", {})
+        entries = entries[:index]
+        rev = {"unblocks": [], "duplicated_by": [], "supersedes": []}
+    else:
+        if states is None:
+            ids = (key for key in issue_ids(args.root) if key != args.issue)
+            siblings = scan_issues(args.root, ids=ids, load=read_state,
+                                   warn=partial(print, file=error_output or sys.stderr))
+        else:
+            siblings = states.items()
+        statuses, rev = relation_index(args.issue, siblings)
     since = args.since
     if not since and not args.at:
         since = next((e.data["name"] for e in reversed(entries) if e.kind == "snapshot"), None)
     start = snapshot_index(entries, since) + 1 if since else None
 
-    title = latest_field(entries, "title")
-    target = current_target(entries)
+    state = states[args.issue] if states is not None and not args.at else IssueState.from_entries(entries)
+    title, target, status = state.title, state.target, state.status
     build = build_for_target(entries, target)
-    status = latest_field(entries, "status", "open")
     notes = [entry for entry in reversed(entries) if entry.is_reference_record]
     applicable = [entry for entry in notes if entry.data.get("target") in (target, None)]
     active_refs = effective_refs(entries)
-
-    rel = effective_relations(entries)
-    ver_entry = latest_verification(entries)
-    reopen = latest_reopen(entries)
-    pending = verification_pending(entries, ver_entry, reopen)
-    val = effective_value(entries)
-    rev = reverse_relations(args.root, args.issue) if not args.at else {"unblocks": [], "duplicated_by": [], "supersedes": []}
+    rel, val = state.relations, state.value
+    ver_entry, reopen, pending = state.review, state.reopen, state.pending
 
     rendered = {}
     locators = [loc for entry in notes for loc in entry.data.get("evidence", []) if loc.startswith("@")]
@@ -250,7 +251,7 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
             rendered[key] = describe_evidence(locator, sources, args.check_evidence, excerpt)
         return rendered[key][0]
 
-    references = {}
+    references = {} if journals is None else journals
 
     def emit_refs(entry: Entry) -> None:
         refs = active_refs.get(entry.ref, [])
@@ -263,9 +264,9 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
             if source == args.issue:
                 continue
             try:
-                if source not in references:
+                if journals is None and source not in references:
                     references[source] = read_issue(args.root, reference_issue(ref))
-                updates = reference_updates(references[source], ref)
+                updates = reference_updates(references.get(source, []), ref)
             except (OSError, UnicodeError, JournalError):
                 emit(f"  - 引用记录不可用：`{display_ref(project_id, ref)}`")
                 continue
@@ -291,9 +292,9 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
     emit(f"目标：{target or '未设定'} · {status} · 读到 {latest_ref}{ver_suffix}")
     if build:
         emit(f"构建：{build}")
-    if latest_field(entries, "archived", False):
+    if state.archived:
         emit("已归档 · 可在 WebUI 恢复")
-    related = latest_field(entries, "feedback_for")
+    related = state.feedback_for
     if related:
         emit(f"关联 Issue：{related}")
     if args.at:
@@ -310,20 +311,18 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
     if not args.at:
         show_prompt_link(args.root, args.issue, status, entries, project_id, emit)
 
-    if rel["duplicate_of"] or rel["superseded_by"] or rel["blocked_by"] or rev["duplicated_by"] or rev["supersedes"] or rev["unblocks"]:
+    def related_label(issue):
+        status = statuses.get(issue, "快照未记录状态" if args.at else "不可用")
+        return f"`{issue}` [{status}]"
+
+    if any(rel.values()) or any(rev.values()):
         emit("\n## 关联关系")
         if rel["duplicate_of"]:
-            target_status = latest_field(read_issue(args.root, rel["duplicate_of"]), "status", "open")
-            emit(f"- 重复指向：`{rel['duplicate_of']}` [{target_status}]")
+            emit("- 重复指向：" + related_label(rel["duplicate_of"]))
         if rel["superseded_by"]:
-            target_status = latest_field(read_issue(args.root, rel["superseded_by"]), "status", "open")
-            emit(f"- 被取代于：`{rel['superseded_by']}` [{target_status}]")
+            emit("- 被取代于：" + related_label(rel["superseded_by"]))
         if rel["blocked_by"]:
-            items = [
-                f"`{dep}` [{latest_field(read_issue(args.root, dep), 'status', 'open')}]"
-                for dep in rel["blocked_by"]
-            ]
-            emit("- 被阻断于：" + "、".join(items))
+            emit("- 被阻断于：" + "、".join(map(related_label, rel["blocked_by"])))
         if rev["duplicated_by"]:
             emit("- 重复来源：" + "、".join(f"`{i}` [{s}]" for i, s in rev["duplicated_by"]))
         if rev["supersedes"]:
@@ -451,6 +450,8 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
     if start is not None:
         emit(f"\n## 自 `{since}` 起改变判断或行动的记录")
         _show_changes(entries, start, args.limit, emit)
+    elif not args.at and project_id:
+        emit(f'\n尚未保存交接快照。交接前用 `cairn_record(expect="{latest_ref}", snapshot=true)` 保存。')
     elif not args.at:
         emit(
             f"\n尚未保存交接快照。交接前用 `--snapshot --expect {latest_ref}` 保存"
@@ -472,27 +473,25 @@ def brief(args, entries: list[Entry], *, output=None, error_output=None) -> bool
     return not (getattr(args, "strict", False) and failed)
 
 
-def queue(args) -> None:
+def _issue_rows(args):
     project_id = getattr(args, "project_id", None)
     states = ("open", "active") if args.status is None else STATUSES if args.status == "all" else (args.status,)
-    rows = []
-    for issue in issue_ids(args.root):
-        if args.feedback and not issue.startswith("F-"):
+    prefix = getattr(args, "prefix", None)
+    ids = (issue for issue in issue_ids(args.root)
+           if (not args.feedback or issue.startswith("F-")) and (not prefix or issue.startswith(f"{prefix}-")))
+    for issue, state in scan_issues(args.root, ids=ids, load=read_state):
+        if state.archived or state.status not in states:
             continue
-        entries = read_issue(args.root, issue)
-        if not entries or latest_field(entries, "archived", False):
-            continue
-        status = latest_field(entries, "status", "open")
-        if status in states:
-            priority = 0 if status == "active" else 1
-            val_rank = VALUE_ORDER.get(effective_value(entries).get("expected"), 2)
-            related = latest_field(entries, "feedback_for")
-            link = f" · 关联 {related}" if related else ""
-            title = latest_field(entries, "title")
-            badges = format_issue_badges(entries)
-            row = f"{display_ref(project_id, issue)} [{status}] {title}{link}{badges} · {display_ref(project_id, entries[-1].ref)}"
-            rows.append((priority, val_rank, issue, row))
-    for _, _, _, row in sorted(rows, key=lambda item: (item[0], item[1], item[2]))[:args.limit]:
+        link = f" · 关联 {state.feedback_for}" if state.feedback_for else ""
+        row = (f"{display_ref(project_id, issue)} [{state.status}] {state.title}{link}"
+               f"{format_issue_badges(state)} · {display_ref(project_id, state.ref)}")
+        yield state.status, state.value.get("expected"), row
+
+
+def queue(args) -> None:
+    # Stable sort preserves issue_ids() order for ties.
+    rows = sorted(_issue_rows(args), key=lambda item: (item[0] != "active", VALUE_ORDER.get(item[1], 2)))
+    for _, _, row in rows[:args.limit]:
         print(row)
     if not rows:
         print("没有匹配的工单。")
@@ -501,45 +500,16 @@ def queue(args) -> None:
 
 
 def list_issues(args) -> None:
-    project_id = getattr(args, "project_id", None)
-    status_filter = getattr(args, "status", "all") or "all"
-    states = STATUSES if status_filter == "all" else (status_filter,)
-    prefix = getattr(args, "prefix", None)
-    prefix_tag = f"{prefix}-" if prefix else None
-    feedback_only = bool(getattr(args, "feedback", False))
-    limit = getattr(args, "limit", None)
-
-    rows = []
-    counts: dict[str, int] = {}
-    for issue in issue_ids(args.root):
-        if feedback_only and not issue.startswith("F-"):
-            continue
-        if prefix_tag and not issue.startswith(prefix_tag):
-            continue
-        entries = read_issue(args.root, issue)
-        if not entries or latest_field(entries, "archived", False):
-            continue
-        status = latest_field(entries, "status", "open")
-        if status not in states:
-            continue
-        counts[status] = counts.get(status, 0) + 1
-        related = latest_field(entries, "feedback_for")
-        link = f" · 关联 {related}" if related else ""
-        title = latest_field(entries, "title")
-        badges = format_issue_badges(entries)
-        rows.append(
-            f"{display_ref(project_id, issue)} [{status}] {title}{link}{badges} · {display_ref(project_id, entries[-1].ref)}"
-        )
-
+    rows = list(_issue_rows(args))
     if not rows:
         print("没有匹配的工单。")
         return
 
-    shown = rows[:limit] if limit is not None else rows
-    for row in shown:
+    for _, _, row in rows[:args.limit]:
         print(row)
-    if limit is not None and len(rows) > limit:
-        print(f"另有 {len(rows) - limit} 条，可去掉或提高 --limit 查看。")
+    if args.limit is not None and len(rows) > args.limit:
+        print(f"另有 {len(rows) - args.limit} 条，可去掉或提高 --limit 查看。")
+    counts = Counter(status for status, _, _ in rows)
     summary = ", ".join(f"{state}: {counts[state]}" for state in STATUSES if counts.get(state))
     print(f"共 {len(rows)} 条（{summary}）")
 
@@ -563,8 +533,8 @@ def _find_downstream(args) -> bool:
     if args.issue or args.target or args.source or args.pin:
         raise JournalError("--downstream 不能与 --issue、--target、--source 或 --pin 合用。")
     issue = reference_issue(args.downstream)
-    origin = entry_by_ref(read_issue(args.root, issue), args.downstream)
-    journals = {key: read_issue(args.root, key) for key in issue_ids(args.root)}
+    journals = dict(scan_issues(args.root, required=issue))
+    origin = entry_by_ref(journals.get(issue, []), args.downstream)
     records = {entry.ref: entry for entries in journals.values() for entry in entries}
     parents = downstream_parents(reference_edges(records.values()), origin.ref)
     hits = list(parents)[1:]
@@ -603,14 +573,15 @@ def find(args) -> bool:
         return find_notes(args.root, args.source, query, args.limit, pin=args.pin)
     if args.pin:
         raise JournalError("--pin 需要与 --source 一起使用。")
-    issues = [args.issue] if args.issue else issue_ids(args.root)
-    shown = 0
-    for issue in issues:
-        entries = read_issue(args.root, issue)
-        if not entries and args.issue:
-            raise JournalError(f"找不到 Issue {issue}。")
+    if args.issue:
+        entries = read_issue(args.root, args.issue)
         if not entries:
-            continue
+            raise JournalError(f"找不到 Issue {args.issue}。")
+        journals = [(args.issue, entries)]
+    else:
+        journals = scan_issues(args.root)
+    shown = 0
+    for issue, entries in journals:
         target = current_target(entries)
         tags = active_tags(entries)
         active_refs = effective_refs(entries)

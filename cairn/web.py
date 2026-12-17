@@ -12,9 +12,9 @@ from secrets import token_urlsafe
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from cairn.errors import JournalError, SourceError
-from cairn.models import ISSUE_ID, RECORD_REF, current_target, latest_field, latest_reopen, latest_verification, recheck_origin, verification_pending
+from cairn.models import ISSUE_ID, RECORD_REF, IssueState, recheck_origin
 from cairn.sources import describe_evidence, load_sources
-from cairn.store import downstream_parents, effective_refs, issue_ids, read_issue, reference_edges, reference_issue, reference_updates, set_archived
+from cairn.store import downstream_parents, effective_refs, reference_edges, reference_issue, reference_updates, scan_issues, set_archived
 from cairn.views import brief, scope_label
 
 
@@ -146,10 +146,10 @@ def render_graph(issue, entries, selected, focused, check, project_edges, local_
         {textual}</section>"""
 
 
-def render_brief(root, issue, entries, check):
+def render_brief(root, issue, journals, states, check):
     output, errors = StringIO(), StringIO()
     options = Namespace(root=root, issue=issue, at=None, since=None, check_evidence=check, strict=False, limit=8)
-    brief(options, entries, output=output, error_output=errors)
+    brief(options, journals[issue], output=output, error_output=errors, journals=journals, states=states)
     blocks = []
     for line in output.getvalue().splitlines()[2:]:
         line = escape(line)
@@ -185,15 +185,11 @@ def render_evidence(root, entry, check):
     return warning + "".join(cards)
 
 
-def render_issue(root, issue, journals, query, csrf):
+def render_issue(root, issue, journals, states, query, csrf):
     entries = journals[issue]
-    archived = latest_field(entries, "archived", False)
-    title = latest_field(entries, "title")
-    status = latest_field(entries, "status", "open")
-    target = current_target(entries)
-    reopen = latest_reopen(entries)
-    review = latest_verification(entries)
-    needs_review = verification_pending(entries, review, reopen)
+    state = states[issue]
+    archived, title, status, target = state.archived, state.title, state.status, state.target
+    reopen, review, needs_review = state.reopen, state.review, state.pending
     recheck_ref = recheck_origin(entries, reopen) if reopen else None
     selected_ref = query.get("rev", recheck_ref if needs_review else None)
     selected = next((entry for entry in entries if entry.ref == selected_ref), None)
@@ -266,7 +262,7 @@ def render_issue(root, issue, journals, query, csrf):
         </header>
         {render_graph(issue, entries, selected, focused, check, project_edges, local_edges)}
         <div class="details-grid">
-            <section class="panel brief"><div class="panel-head"><h2>交接简报</h2></div>{render_brief(root, issue, entries, check)}</section>
+            <section class="panel brief"><div class="panel-head"><h2>交接简报</h2></div>{render_brief(root, issue, journals, states, check)}</section>
             <section class="panel record" id="record">
                 <div class="panel-head"><div><h2>{selected.ref}</h2><p>{escape(scope_label(selected, target))} · {KIND_TEXT[selected.kind]}</p></div>
                     <a class="button" href="{details_link}&amp;check=1#record">校验证据</a></div>
@@ -326,15 +322,11 @@ class CairnHandler(BaseHTTPRequestHandler):
             return self.problem(404, "页面不存在。")
         root = self.server.root
         try:
-            summaries = []
             selected = match[1] if match else None
-            journals = {}
-            for issue in issue_ids(root):
-                entries = read_issue(root, issue)
-                if entries:
-                    journals[issue] = entries
-                    archived = bool(latest_field(entries, "archived", False))
-                    summaries.append((issue, latest_field(entries, "title"), latest_field(entries, "status", "open"), archived))
+            warnings = []
+            journals = dict(scan_issues(root, warn=warnings.append, required=selected))
+            states = {key: IssueState.from_entries(entries) for key, entries in journals.items()}
+            summaries = [(key, state.title, state.status, state.archived) for key, state in states.items()]
             summaries.sort(key=lambda row: (STATUS_ORDER.get(row[2], 4), row[0]))
             if selected and selected not in journals:
                 return self.problem(404, f"找不到 Issue {selected}。")
@@ -348,10 +340,10 @@ class CairnHandler(BaseHTTPRequestHandler):
                 )
                 title = "工单"
             else:
-                selected_entries = journals[selected]
-                archived = bool(latest_field(selected_entries, "archived", False))
-                title = latest_field(selected_entries, "title")
-                content = render_issue(root, selected, journals, query, self.server.csrf)
+                archived = states[selected].archived
+                title = states[selected].title
+                content = render_issue(root, selected, journals, states, query, self.server.csrf)
+            content = "".join(f'<p class="warning">{escape(w)}</p>' for w in warnings) + content
         except (OSError, UnicodeError, JournalError, SourceError) as error:
             return self.problem(400, str(error))
         self.reply(200, page(title, sidebar(summaries, selected, archived) + f'<main>{content}</main>'))

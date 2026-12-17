@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from cairn.errors import JournalError
+
 ISSUE_ID = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 RECORD_REF = re.compile(rf"({ISSUE_ID.pattern})@([1-9][0-9]*)")
 PREFIX_RE = re.compile(r"[A-Z][A-Z0-9]*")
@@ -47,6 +49,11 @@ def build_for_target(entries: list[Entry], target: str | None) -> str | None:
 
 def latest_field(entries: list[Entry], key: str, default=None):
     return next((entry.data[key] for entry in reversed(entries) if key in entry.data), default)
+
+
+def require_unarchived(issue: str, entries: list[Entry]) -> None:
+    if latest_field(entries, "archived", False):
+        raise JournalError(f"{issue} 已归档，请在 WebUI 恢复后再写入。")
 
 
 def active_tags(entries: list[Entry]) -> dict[str, dict[str, list[str]]]:
@@ -152,3 +159,33 @@ def effective_relations(entries: list[Entry]) -> dict:
         "superseded_by": superseded_by,
         "blocked_by": blocked_by,
     }
+
+
+@dataclass(frozen=True)
+class IssueState:
+    """Effective state of one history, including a history sliced at a snapshot."""
+
+    ref: str
+    title: str
+    status: str
+    archived: bool
+    feedback_for: str | None
+    target: str | None
+    relations: dict
+    value: dict[str, str]
+    review: Entry | None
+    reopen: Entry | None
+    pending: bool
+
+    @classmethod
+    def from_entries(cls, entries: list[Entry]):
+        review = latest_verification(entries)
+        reopen = latest_reopen(entries)
+        return cls(
+            ref=entries[-1].ref, title=latest_field(entries, "title"),
+            status=latest_field(entries, "status", "open"),
+            archived=latest_field(entries, "archived", False),
+            feedback_for=latest_field(entries, "feedback_for"), target=current_target(entries),
+            relations=effective_relations(entries), value=effective_value(entries),
+            review=review, reopen=reopen, pending=verification_pending(entries, review, reopen),
+        )

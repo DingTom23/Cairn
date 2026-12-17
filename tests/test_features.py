@@ -1,16 +1,41 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "research.py"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from cairn.store import create_auto_entry  # noqa: E402
+from cairn.store import create_auto_entry, project_lock, read_issue, read_state  # noqa: E402
+
+
+class WorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_discards_worker_and_does_not_retry_write(self):
+        from cairn.worker import ProjectWorker
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            worker = ProjectWorker(root)
+            try:
+                await worker.run(["list"])
+                original = worker.process
+                with project_lock(root, "titles"):
+                    with self.assertRaises(asyncio.TimeoutError):
+                        await asyncio.wait_for(worker.run(["record", "--create", "--title", "超时"]), 0.3)
+                self.assertIsNotNone(original.returncode)
+                code, out, err = await worker.run(["record", "--create", "--title", "新请求"])
+                self.assertEqual(code, 0, err)
+                self.assertIn("R-01@1", out)
+                self.assertEqual(read_issue(root, "R-01")[0].data["title"], "新请求")
+            finally:
+                await worker.close()
 
 
 class CairnFeaturesTests(unittest.TestCase):
@@ -80,6 +105,48 @@ class CairnFeaturesTests(unittest.TestCase):
         dup_fuzzy = self.run_cli("record", "--create", "--title", "UPX0 压缩节区数据格式解析", code=1)
         self.assertIn("疑似重复", dup_fuzzy)
 
+    def test_concurrent_create_checks_titles_across_prefixes(self):
+        def create(prefix):
+            return subprocess.run(
+                [sys.executable, "-I", str(SCRIPT), "--root", str(self.root),
+                 "record", "--create", "--prefix", prefix, "--title", "并发对照"],
+                capture_output=True, encoding="utf-8", timeout=20,
+            )
+
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(create, ("R", "TASK", "R", "CASE")))
+        self.assertEqual(sorted(r.returncode for r in results), [0, 1, 1, 1])
+        for result in results:
+            if result.returncode:
+                self.assertIn("疑似重复", result.stderr)
+        self.assertEqual(len(list(self.root.glob("research/*/000001.md"))), 1)
+
+    def test_summary_cache_tracks_external_edits_and_direct_reads_bypass_it(self):
+        self.run_cli("record", "--create", "--title", "原始标题")
+        self.assertEqual(read_state(self.root, "R-01").title, "原始标题")
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("重复读文件")):
+            self.assertEqual(read_state(self.root, "R-01").title, "原始标题")
+            with self.assertRaisesRegex(AssertionError, "重复读文件"):
+                read_issue(self.root, "R-01")
+        path = self.root / "research/R-01/000001.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("原始标题", "人工修订"), encoding="utf-8")
+        self.assertEqual(read_state(self.root, "R-01").title, "人工修订")
+        self.run_cli("record", "--expect", "R-01@1", "--rename", "改名")
+        self.assertEqual(read_state(self.root, "R-01").title, "改名")
+
+    def test_broken_sibling_warns_in_views_but_blocks_incomplete_dedup(self):
+        self.run_cli("record", "--create", "--title", "正常工单")
+        bad = self.root / "research/R-02/000001.md"
+        bad.parent.mkdir()
+        bad.write_bytes(b"broken")
+        for args in (("list",), ("brief",), ("brief", "R-01"), ("find", "正常"), ("find", "--downstream", "R-01@1")):
+            with self.subTest(args=args):
+                self.assertIn("R-01", self.run_cli(*args))
+                self.assertIn("跳过 R-02", self.run_cli(*args, output="stderr"))
+        for args in (("brief", "R-02"), ("record", "--create", "--title", "新工单")):
+            self.assertIn("000001.md", self.run_cli(*args, code=1))
+        self.assertFalse((self.root / "research/R-03").exists())
+
     def test_list_returns_all_issues_without_truncation_and_filters(self):
         topics = [
             "异常表步长对齐检查",
@@ -125,6 +192,15 @@ class CairnFeaturesTests(unittest.TestCase):
         self.assertIn("--text", err_empty)
         self.assertIn("--note", err_empty)
 
+    def test_feedback_prefix_requires_body_like_explicit_id(self):
+        (self.root / "research").mkdir()
+        (self.root / "research/assets.json").write_text('{"assets":[]}', encoding="utf-8")
+        for target in (("F-01",), ("--prefix", "F")):
+            error = self.run_cli("record", "--create", *target, "--title", "反馈", code=1)
+            self.assertIn("反馈工单需要", error)
+        result = self.run_cli("record", "--create", "--prefix", "F", "--title", "反馈", "--text", "复现说明")
+        self.assertIn("F-01@1", result)
+
     def test_cross_issue_relations_and_snapshot_isolation(self):
         self.run_cli("record", "R-01", "--create", "--title", "主线问题", "--status", "active")
         self.run_cli("record", "R-02", "--create", "--title", "依赖前提", "--status", "open")
@@ -139,6 +215,10 @@ class CairnFeaturesTests(unittest.TestCase):
 
         self.run_cli("record", "R-01", "--expect", "R-01@1", "--blocked-by", "R-02")
         self.run_cli("record", "R-01", "--expect", "R-01@2", "--snapshot", "while-blocked")
+        snapshot = self.run_cli("brief", "R-01", "--at", "while-blocked")
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--status", "active")
+        self.assertIn("被阻断于：`R-02` [active]", self.run_cli("brief", "R-01"))
+        self.assertEqual(snapshot, self.run_cli("brief", "R-01", "--at", "while-blocked"))
         self.run_cli("record", "R-01", "--expect", "R-01@3", "--unblock", "R-02", "--text", "已解除依赖")
         self.run_cli("record", "R-03", "--expect", "R-03@1", "--status", "closed", "--superseded-by", "R-01")
 
@@ -150,8 +230,42 @@ class CairnFeaturesTests(unittest.TestCase):
         brief_snap = self.run_cli("brief", "R-01", "--at", "while-blocked")
         self.assertIn("被阻断于：`R-02` [open]", brief_snap)
 
+        path = self.root / "research/R-01/000003.md"
+        data = json.loads(path.read_text(encoding="utf-8").split("---")[1])
+        del data["relation_statuses"]
+        path.write_text(f"---\n{json.dumps(data)}\n---\n", encoding="utf-8")
+        legacy = self.run_cli("brief", "R-01", "--at", "while-blocked")
+        self.assertIn("被阻断于：`R-02` [快照未记录状态]", legacy)
+
         listing = self.run_cli("list")
         self.assertIn("R-03 [closed] 旧版方案 [sup→R-01]", listing)
+
+    def test_mixed_relation_cycle(self):
+        self.run_cli("record", "R-01", "--create", "--title", "甲")
+        self.run_cli("record", "R-02", "--create", "--title", "乙", "--status", "closed", "--duplicate-of", "R-01")
+        self.run_cli("record", "R-03", "--create", "--title", "丙", "--status", "closed", "--superseded-by", "R-02")
+        error = self.run_cli("record", "R-01", "--expect", "R-01@1", "--status", "closed",
+                             "--superseded-by", "R-03", code=1)
+        self.assertIn("R-01 → R-03 → R-02 → R-01", error)
+        self.assertIn("R-02 上用 --clear-relation duplicate_of", error)
+
+    def test_concurrent_redirect_is_rejected_without_blocking_ordinary_notes(self):
+        self.run_cli("record", "R-01", "--create", "--title", "甲")
+        self.run_cli("record", "R-02", "--create", "--title", "乙")
+        with project_lock(self.root, "relations"):
+            error = self.run_cli("record", "R-01", "--expect", "R-01@1", "--status", "closed",
+                                 "--duplicate-of", "R-02", code=1)
+            self.assertIn("项目锁", error)
+            self.run_cli("record", "R-01", "--expect", "R-01@1", "--text", "普通更新")
+        self.run_cli("record", "R-01", "--expect", "R-01@2", "--status", "closed", "--duplicate-of", "R-02")
+
+    def test_relation_requires_inactive_status_even_when_omitted(self):
+        self.run_cli("record", "R-01", "--create", "--title", "主线")
+        self.assertIn("open", self.run_cli("record", "--create", "--title", "副本", "--duplicate-of", "R-01", code=1))
+        self.run_cli("record", "R-02", "--create", "--title", "旧任务", "--status", "active")
+        self.assertIn("active", self.run_cli("record", "R-02", "--expect", "R-02@1", "--superseded-by", "R-01", code=1))
+        self.run_cli("record", "R-02", "--expect", "R-02@1", "--status", "closed", "--superseded-by", "R-01")
+        self.run_cli("record", "R-02", "--expect", "R-02@2", "--text", "补充说明")
 
     def test_independent_verification_lifecycle(self):
         self.run_cli("record", "R-01", "--create", "--title", "待验收问题", "--target", "3.4.0", "--judgment", "初判成立", "--evidence", "a.bin")
@@ -251,6 +365,8 @@ class CairnFeaturesTests(unittest.TestCase):
 
         paused = self.run_cli("record", "R-01", "--expect", "R-01@6", "--status", "paused", "--text", "等样本")
         self.assertIn("交接前建议保存快照：record --snapshot --expect R-01@7", paused)
+        self.assertIn("R-01@8", self.run_cli("record", "--snapshot", "--expect", "R-01@7"))
+        self.assertIn("版本冲突", self.run_cli("record", "--snapshot", "--expect", "R-01@7", code=1))
 
     def test_brief_folds_older_records_and_long_state_notes(self):
         # F-08: hidden records are counted, and long status notes are clipped to a pointer.

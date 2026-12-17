@@ -1,3 +1,4 @@
+import asyncio
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -233,7 +234,7 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 await self.tool(session, "record", issue="R-01", create=True, title="--help", text="--root=unrelated")
                 found = await self.tool(session, "find", query="--root=unrelated")
                 self.assertIn("R-01@1", found)
-                await self.tool(session, "record", issue="R-01", expect="R-01@1", next="继续")
+                await self.tool(session, "record", expect="R-01@1", next="继续")
                 checks = (
                     ("cairn_record", {"issue": "R-01", "expect": "R-01@1", "next": "过期"}, 1, "版本冲突"),
                     ("cairn_record", {"issue": "R-01", "note": "../outside.md"}, None, "项目目录内"),
@@ -253,6 +254,25 @@ class CairnMCP(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("usage: cairn prompt", invalid_limit.structuredContent["stderr"])
                 self.assertEqual(invalid_limit.content[0].text, "cairn_prompt: limit 需要正整数。")
                 self.assertIn("读到 R-01@2", await self.tool(session, "brief", issue="R-01"))
+
+    async def test_parallel_calls_and_large_responses(self):
+        async with stdio_client(self.server_params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                await self.tool(session, "record", create=True, title="原始工单")
+                await self.tool(session, "list")
+                await self.tool(session, "record", expect="R-01@1", rename="更新后工单")
+                instructions = "长文本" * 12000
+                listing, preview, detail = await asyncio.gather(
+                    self.tool(session, "list"),
+                    self.tool(session, "prompt", issue="R-01", preview=True, instructions=instructions),
+                    self.tool(session, "brief", issue="R-01"),
+                )
+                self.assertIn("更新后工单", listing)
+                self.assertNotIn("长文本", listing)
+                self.assertIn(instructions, preview)
+                self.assertIn("读到 R-01@2", detail)
+                self.assertNotIn("长文本", detail)
 
     async def test_multi_project_queue_and_write_isolation(self):
         config = self.root / "projects.json"

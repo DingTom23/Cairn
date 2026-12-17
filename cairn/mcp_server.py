@@ -2,20 +2,19 @@
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import re
-import subprocess
-import sys
 from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, BeforeValidator, Field
 
-from cairn.models import ISSUE_ID, RECORD_REF
+from cairn.models import ISSUE_ID
+from cairn.worker import ProjectWorker
 
-CLI = Path(__file__).resolve().with_name("__main__.py")
 WRITE_STATUS = Literal["open", "active", "paused", "closed"]
 QUEUE_STATUS = Literal["open", "active", "paused", "closed", "all"]
 DISPATCH_STATUS = Literal["draft", "ready", "dispatched", "in-flight", "done", "stale"]
@@ -231,7 +230,16 @@ def create_server(root: Path, projects=None):
             f"- project={name!r} · {directory / 'research' / 'sources.json'}"
             for name, directory in sorted(projects.items())
         )
-    server = FastMCP("Cairn", instructions=f"{INSTRUCTIONS}\n当前项目的来源配置\n{source_configs}")
+    workers = {path: ProjectWorker(path) for path in (projects.values() if projects else [root])}
+
+    @asynccontextmanager
+    async def lifespan(server):
+        try:
+            yield
+        finally:
+            await asyncio.gather(*(worker.close() for worker in workers.values()))
+
+    server = FastMCP("Cairn", lifespan=lifespan, instructions=f"{INSTRUCTIONS}\n当前项目的来源配置\n{source_configs}")
     read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
     async def invoke(command, options, positional, project):
@@ -276,11 +284,6 @@ def create_server(root: Path, projects=None):
                 if multiple_projects and not creating and not options["expect"]:
                     raise ValueError("多项目写回需要 expect=project/ISSUE@版本。")
                 options["expect"] = local_ref(project, options["expect"], qualified=multiple_projects)
-                if projects is not None and not creating and positional is None and options["expect"]:
-                    revision = RECORD_REF.fullmatch(options["expect"])
-                    if not revision:
-                        raise ValueError("expect 需要使用 Brief 返回的 ISSUE@版本。")
-                    positional = revision[1]
                 for key in ("on", "undo", "feedback_for", "duplicate_of", "superseded_by", "reviewed_ref", "recheck_of", "prompt_ref"):
                     options[key] = local_ref(project, options[key])
                 for list_key in ("ref", "blocked_by", "unblock"):
@@ -291,28 +294,16 @@ def create_server(root: Path, projects=None):
         except (OSError, RuntimeError, ValueError) as error:
             return result(None, stderr=str(error), summary=str(error))
 
-        argv = [
-            sys.executable, "-I", str(CLI), "--root", str(directory), *prefix, command,
-            *command_args(options, positional),
-        ]
+        argv = [*prefix, command, *command_args(options, positional)]
         try:
-            completed = await asyncio.to_thread(
-                subprocess.run,
-                argv,
-                cwd=directory,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired:
+            code, stdout, stderr = await asyncio.wait_for(workers[directory].run(argv), TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
             hint = "。写回前先查 Brief 确认是否已提交" if command == "record" else ""
             detail = f"超过 {TIMEOUT_SECONDS} 秒{hint}。"
             return result(None, stderr=f"{command} {detail}", summary=detail)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, EOFError) as error:
             return result(None, stderr=f"无法运行 Cairn CLI：{error}", summary="无法启动 Cairn 命令，详见 stderr。")
-        return result(completed.returncode, completed.stdout, completed.stderr)
+        return result(code, stdout, stderr)
 
     async def fan_out(command, options):
         names = sorted(projects)
@@ -531,7 +522,7 @@ def create_server(root: Path, projects=None):
         """Create or update an Issue record, snapshot, tag operation, or tag undo.
 
         Create with create=true and title (omit issue to auto-allocate R-* or <prefix>-*, or pass feedback_for for F-*).
-        ALL modifications to existing Issues require expect from Brief. In project mode, it can also identify the Issue.
+        ALL modifications to existing Issues require expect from Brief. Omit issue to infer it from expect.
         With multiple projects, use expect=project/ISSUE@revision for updates and project for new Issues.
         text is inline Markdown; note is strictly a project-relative file path.
         ref pins existing ISSUE@revision records in the same project and can cross Issues.
@@ -571,7 +562,7 @@ def main(*, default_root=None) -> None:
     mode.add_argument("--root", type=Path, help="绑定的单项目目录")
     mode.add_argument("--projects-config", type=Path, help="登记多个本地项目的 JSON 文件")
     args = parser.parse_args()
-    root = (args.root or default_root or CLI.parent.parent).resolve()
+    root = (args.root or default_root or Path(__file__).resolve().parents[1]).resolve()
     try:
         projects = load_projects(args.projects_config.resolve()) if args.projects_config else None
         if projects is None and not root.is_dir():

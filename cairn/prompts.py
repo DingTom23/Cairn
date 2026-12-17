@@ -8,8 +8,8 @@ import sys
 
 from cairn.assets import asset_lines, issue_asset_choices, load_assets, show_asset_usage
 from cairn.errors import JournalError
-from cairn.models import RECORD_REF, build_for_target, current_target, latest_field
-from cairn.store import _publish_file, display_ref, issue_ids, read_issue, reference_issue
+from cairn.models import RECORD_REF, build_for_target, current_target, latest_field, require_unarchived
+from cairn.store import _publish_file, display_ref, read_issue, reference_issue, scan_issues
 
 
 TEMPLATE_NAME = re.compile(r"[a-z][a-z0-9-]*")
@@ -176,6 +176,7 @@ def mark_prompt(args):
     entries = read_issue(args.root, issue)
     if not entries or not path.is_file():
         raise JournalError(f"找不到关联工单或提示词 {args.prompt_ref}。")
+    require_unarchived(issue, entries)
     if args.status == "dispatched" and not args.recipient:
         raise JournalError("标记 dispatched 时需要 --recipient。")
     if args.status == "ready" and args.recipient:
@@ -330,8 +331,7 @@ def show_prompt_link(root, issue, status, entries, project_id, emit):
 
 def _list_prompts(args, project_id):
     shown = 0
-    for issue in issue_ids(args.root):
-        entries = read_issue(args.root, issue)
+    for issue, entries in scan_issues(args.root):
         status = latest_field(entries, "status", "open")
         for path in reversed(_prompt_paths(args.root, issue)):
             data, body = _read_prompt(args.root, path, issue)
@@ -385,6 +385,8 @@ def prompt(args):
         return
 
     current = entries[-1].ref
+    if args.save:
+        require_unarchived(args.issue, entries)
     if args.save and args.expect != current:
         raise JournalError(f"保存提示词需要 --expect {display_ref(project_id, current)}。请先读最新 Brief。")
     if args.preview and args.expect:

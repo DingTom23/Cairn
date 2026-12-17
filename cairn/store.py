@@ -1,18 +1,21 @@
 """Disk storage, atomic record publication, deduplication, and relation queries."""
 
 from collections import defaultdict, deque
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 import errno
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import NamedTemporaryFile
 
 from cairn.errors import JournalError
-from cairn.models import Entry, ISSUE_ID, PREFIX_RE, RECORD_REF, effective_relations, latest_field
+from cairn.models import Entry, IssueState, ISSUE_ID, PREFIX_RE, RECORD_REF, effective_relations, latest_field
 
 _NORM_RE = re.compile(r"[\s\-_/:：，,。.;；()（）\[\]【】]+")
 
@@ -22,36 +25,122 @@ def display_ref(project_id: str | None, ref: str) -> str:
 
 
 def issue_ids(root: Path) -> list[str]:
-    return sorted(
-        path.name for path in (root / "research").glob("*")
-        if path.is_dir() and ISSUE_ID.fullmatch(path.name)
-    )
+    try:
+        stream = os.scandir(root / "research")
+    except FileNotFoundError:
+        return []
+    with stream:
+        return sorted(item.name for item in stream if ISSUE_ID.fullmatch(item.name) and item.is_dir())
+
+
+def _record_files(root: Path, issue: str):
+    if not ISSUE_ID.fullmatch(issue):
+        raise JournalError(f"无效的 Issue ID {issue!r}，示例 R-01。")
+    try:
+        stream = os.scandir(root / "research" / issue)
+    except FileNotFoundError:
+        return []
+    with stream:
+        files = [item for item in stream if re.fullmatch(r"[0-9]{6,}\.md", item.name)]
+    return sorted(files, key=lambda item: int(item.name[:-3]))
 
 
 def read_issue(root: Path, issue: str) -> list[Entry]:
-    if not ISSUE_ID.fullmatch(issue):
-        raise JournalError(f"无效的 Issue ID {issue!r}，示例 R-01。")
-    directory = root / "research" / issue
-    paths = [p for p in directory.glob("*.md") if re.fullmatch(r"[0-9]{6,}\.md", p.name)]
-    paths.sort(key=lambda p: int(p.stem))
+    return _read_entries(issue, (Path(item.path) for item in _record_files(root, issue)))
+
+
+def _read_entries(issue, paths, *, summary=False):
     entries = []
     for version, path in enumerate(paths, 1):
         ref = f"{issue}@{version}"
         if path.name != f"{version:06}.md":
             raise JournalError(f"{ref} 的记录缺失或编号不连续，检查 {path}。")
         raw = path.read_bytes().replace(b"\r\n", b"\n")
-        text = raw.decode("utf-8")
-        header, delimiter, note = text[4:].partition("\n---\n")
         try:
+            text = raw.decode("utf-8")
+            header, delimiter, note = text[4:].partition("\n---\n")
             data = json.loads(header) if text.startswith("---\n") and delimiter else None
             if not isinstance(data, dict) or data.get("kind") not in ("note", "snapshot", "tag", "undo"):
                 raise ValueError("缺少有效的 kind")
-        except ValueError as error:
-            raise JournalError(f"{path} 的记录头无效：{error}") from error
-        entries.append(Entry(ref, path, data, note, sha256(raw).hexdigest()))
+            _validate_header(data)
+        except (ValueError, RecursionError) as error:
+            raise JournalError(f"{path} 的记录无效：{error}") from error
+        if summary:
+            entries.append(Entry(ref, path, data, "", ""))
+        else:
+            entries.append(Entry(ref, path, data, note, sha256(raw).hexdigest()))
     if entries and not entries[0].data.get("title"):
         raise JournalError(f"{issue} 的首条记录缺少标题。")
     return entries
+
+
+def _validate_header(data):
+    for key in ("title", "status", "target", "duplicate_of", "superseded_by", "feedback_for",
+                "name", "label", "operation", "judgment", "issue_judgment", "counterexample", "next"):
+        if key in data and not isinstance(data[key], str):
+            raise ValueError(f"{key} 应为字符串")
+    arrays = ("blocked_by", "unblock", "clear_relation", "evidence", "targets")
+    if data["kind"] == "note":
+        arrays += ("refs",)
+    for key in arrays:
+        if key in data and (not isinstance(data[key], list) or not all(isinstance(v, str) for v in data[key])):
+            raise ValueError(f"{key} 应为字符串数组")
+    required = {"snapshot": ("name", "refs"), "tag": ("label", "targets"), "undo": ("operation",)}
+    for key in required.get(data["kind"], ()):
+        if key not in data:
+            raise ValueError(f"缺少 {key}")
+    if data.get("focus") and not data.get("target"):
+        raise ValueError("focus 缺少 target")
+    if "verification" in data:
+        review = data["verification"]
+        if not isinstance(review, dict) or not isinstance(review.get("verdict"), str):
+            raise ValueError("缺少有效的 verification.verdict")
+    values = data.get("value", {})
+    if not isinstance(values, dict) or any(not isinstance(v, str) for v in values.values()):
+        raise ValueError("value 应为字符串值组成的对象")
+    if "ref_repair" in data:
+        repair = data["ref_repair"]
+        if not isinstance(repair, dict) or not isinstance(repair.get("target"), str):
+            raise ValueError("引用修复缺少有效的 target")
+        refs = repair.get("after_refs")
+        if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+            raise ValueError("引用修复缺少有效的 after_refs")
+
+
+@lru_cache(maxsize=2048)
+def _cached_state(directory, signature):
+    # Only cache derived project summaries. Direct reads and snapshot hashes always use disk.
+    paths = (directory / name for name, *_ in signature)
+    return IssueState.from_entries(_read_entries(directory.name, paths, summary=True))
+
+
+def read_state(root: Path, issue: str) -> IssueState | None:
+    files = _record_files(root, issue)
+    if not files:
+        return None
+    signature = []
+    for item in files:
+        info = item.stat()
+        signature.append((item.name, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return _cached_state(root / "research" / issue, tuple(signature))
+
+
+def scan_issues(root, *, ids=None, load=read_issue, warn=None, required=None):
+    """Best-effort only for project views. Never skip errors in a targeted read or write."""
+    for issue in issue_ids(root) if ids is None else ids:
+        try:
+            result = load(root, issue)
+        except (JournalError, OSError, UnicodeError) as error:
+            if issue == required:
+                raise
+            message = f"结果不完整，跳过 {issue}：{error}"
+            if warn is None:
+                print(message, file=sys.stderr)
+            else:
+                warn(message)
+            continue
+        if result:
+            yield issue, result
 
 
 def next_issue_number(root: Path, prefix: str) -> int:
@@ -69,6 +158,25 @@ def next_issue_number(root: Path, prefix: str) -> int:
 
 def next_issue_id(root: Path, prefix: str) -> str:
     return f"{prefix}-{next_issue_number(root, prefix):02}"
+
+
+@contextmanager
+def project_lock(root: Path, name: str, *, wait=False):
+    """Serialize checks and writes that span multiple Issue histories."""
+    path = root / "research" / f".{name}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as stream:
+        stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise JournalError(f"无法取得项目锁 {name}，请稍后重试：{error}") from error
+        yield
 
 
 def _publish_file(root: Path, path: Path, payload: bytes) -> None:
@@ -152,6 +260,24 @@ def set_archived(root: Path, issue: str, expect: str, archived: bool) -> str:
 
 def snapshot_refs(entries: list[Entry]) -> dict[str, str]:
     return {entry.ref: entry.digest for entry in entries if entry.kind != "snapshot"}
+
+
+def snapshot_data(root: Path, entries: list[Entry], name: str) -> dict:
+    data = {"kind": "snapshot", "name": name, "refs": snapshot_refs(entries)}
+    rel = effective_relations(entries)
+    targets = [rel["duplicate_of"], rel["superseded_by"], *rel["blocked_by"]]
+    statuses = {}
+    for issue in dict.fromkeys(targets):
+        if not issue:
+            continue
+        try:
+            related = read_issue(root, issue)
+        except (JournalError, OSError, UnicodeError):
+            related = []
+        statuses[issue] = latest_field(related, "status", "open") if related else "不可用"
+    if statuses:
+        data["relation_statuses"] = statuses
+    return data
 
 
 def snapshot_index(entries: list[Entry], name: str) -> int:
@@ -274,10 +400,10 @@ def find_similar_issues(root: Path, title: str, threshold: float = 0.75) -> list
         return []
     matches: list[tuple[str, str, str, float]] = []
     for issue in issue_ids(root):
-        entries = read_issue(root, issue)
-        if not entries:
+        state = read_state(root, issue)
+        if not state:
             continue
-        existing_title = latest_field(entries, "title", "")
+        existing_title = state.title
         norm_old = _normalize_title(existing_title)
         if not norm_old:
             continue
@@ -290,31 +416,29 @@ def find_similar_issues(root: Path, title: str, threshold: float = 0.75) -> list
         else:
             score = 0.0
         if score >= threshold:
-            status = latest_field(entries, "status", "open")
-            matches.append((issue, status, existing_title, score))
+            matches.append((issue, state.status, existing_title, score))
     matches.sort(key=lambda item: (-item[3], item[0]))
     return matches
 
 
-def reverse_relations(root: Path, target_issue: str) -> dict[str, list[tuple[str, str]]]:
-    """Scan sibling issues to find reverse duplicate, supersede, and blocking edges."""
+def relation_index(target_issue: str, states):
+    """Collect sibling statuses and reverse edges in one pass."""
+    statuses = {}
     result: dict[str, list[tuple[str, str]]] = {
         "unblocks": [],
         "duplicated_by": [],
         "supersedes": [],
     }
-    for issue in issue_ids(root):
+    for issue, state in states:
         if issue == target_issue:
             continue
-        entries = read_issue(root, issue)
-        if not entries:
-            continue
-        status = latest_field(entries, "status", "open")
-        rel = effective_relations(entries)
+        status = state.status
+        statuses[issue] = status
+        rel = state.relations
         if rel["duplicate_of"] == target_issue:
             result["duplicated_by"].append((issue, status))
         if rel["superseded_by"] == target_issue:
             result["supersedes"].append((issue, status))
         if target_issue in rel["blocked_by"]:
             result["unblocks"].append((issue, status))
-    return result
+    return statuses, result

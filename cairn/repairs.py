@@ -1,9 +1,8 @@
 """CLI-only repairs to historical reference metadata."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from hashlib import sha256
 import json
-import os
 import re
 
 from cairn.errors import JournalError
@@ -13,29 +12,11 @@ from cairn.store import (
     effective_refs,
     entry_by_ref,
     issue_ids,
+    project_lock,
     read_issue,
     reference_edges,
     reference_issue,
 )
-
-
-@contextmanager
-def _repair_lock(root):
-    # Repairs may add edges in different Issues. Validate and publish them one at a time.
-    path = root / "research" / ".refs-repair.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as stream:
-        stream.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            raise JournalError(f"无法取得 refs 修复锁。请检查是否已有修复在执行：{error}") from error
-        yield
 
 
 def _refs_hash(file_hash, original, refs):
@@ -57,7 +38,7 @@ def repair_refs(args):
         raise JournalError("--expect-sha256 和 --reason 用于 --apply。")
 
     issue = reference_issue(args.revision)
-    with (_repair_lock(args.root) if args.apply else nullcontext()):
+    with (project_lock(args.root, "refs-repair") if args.apply else nullcontext()):
         entries = read_issue(args.root, issue)
         target = entry_by_ref(entries, args.revision)
         raw = target.path.read_bytes()

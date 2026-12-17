@@ -25,6 +25,11 @@ cairn list
 - `cairn/views.py`：`brief`、`queue`、`list`、`find` 视图渲染
 - `cairn/cli.py`：命令行子命令解析与调度
 - `cairn/mcp_server.py`：本地 stdio MCP server
+- `cairn/worker.py`：MCP 按项目复用的 CLI 子进程
+
+项目列表、队列、全局搜索和其他工单的 Brief 遇到无法读取的工单时，保留可读结果，在 stderr 标明跳过的 ID 和原因。WebUI 会在页面上提示。此时查询结果不完整，即使下游列表为空，也不能据此断定没有依赖。直接读取损坏的工单仍会报错，普通新建也会在无法完成标题查重时停止。
+
+普通新建会在同一个项目锁内查重并写入，即使多个进程使用不同前缀，同时提交同一标题也只会成功一次。显式 `--force` 仍可跳过查重。改名和单独的 `--feedback-for` 沿用原有规则。
 
 ## 核心命令
 
@@ -50,11 +55,11 @@ cairn brief --feedback
 ```
 
 - `brief` 队列默认显示 `open` 和 `active`（按 `active` 优先、同状态内按 `--expected-value` 从高到低排序）。用 `--status paused` 或 `--status all` 查看其他状态。`record --status paused/closed` 须带暂停原因、恢复条件或结论/关系。
-- **所有对已有 Issue 的写回**（追加记录、改名、快照、打标、撤回）都**必须**传 `--expect <当前版本>`，拒绝无 `--expect` 的静默追加。遇到版本冲突先重读 Brief。
-- 新建用 `--create --title`，省略 Issue ID 会自动分配 `R-*`（或通过 `--prefix UPX0` 分配 `UPX0-*`）编号，并在并发碰撞时自动顺延重试。新建时会检查与现有全状态 Issue 的标题相似度，命中疑似重复时拒绝创建；确认非重复可用 `--force` 放行。
+- **所有对已有 Issue 的写回**（追加记录、改名、快照、打标、撤回）都**必须**传 `--expect <当前版本>`。CLI 和 MCP 都可以从 `expect` 推断省略的工单 ID，例如 `cairn record --snapshot --expect R-01@1`。遇到版本冲突先重读 Brief。
+- 新建用 `--create --title`，省略 Issue ID 会自动分配 `R-*`（或通过 `--prefix UPX0` 分配 `UPX0-*`）编号，并在并发碰撞时自动顺延重试。新建时会检查与现有全状态 Issue 的标题相似度，命中疑似重复时拒绝创建；确认非重复可用 `--force` 放行。`--prefix F` 和显式指定 `F-*` 都会创建反馈单，须用 `--text` 或 `--note` 写明反馈内容。
 - 改名用 `record <ID> --rename '新标题' --expect <当前版本>` 单独提交；普通追加拒绝 `--title`。
 - **一等跨 Issue 关系**：`--duplicate-of`（别名 `--duplicate`）、`--superseded-by`、`--blocked-by`、`--unblock`。`brief` 展示正向与反向关系，`list`/`brief` 队列显示 `[dup→X]`、`[sup→X]`、`[blocked:X]` 徽章。
-- **清除误标关系**：`--clear-relation duplicate_of|superseded_by|blocked_by`（可重复，`blocked_by` 清空全部阻塞）。重复/取代指向若会形成环（A→B→A）则拒绝写入，并提示先清除对方的旧关系。仍挂着重复或取代关系的 Issue 不能切回 `open`/`active`，需要在同一次提交里清除：
+- **清除误标关系**：`--clear-relation duplicate_of|superseded_by|blocked_by`（可重复，`blocked_by` 清空全部阻塞）。重复和取代关系一起检查，混用两种关系形成的环也会被拒绝。并发设置这两种关系时，若项目锁被占用，请稍后重读 Brief 再试。设置关系时会检查提交后的状态，默认 `open` 或当前 `active` 的工单可同时提交 `--status closed`。重开为 `open` 或 `active` 时须在同一次提交里清除仍生效的重复或取代关系。
 
   ```powershell
   cairn record R-02 --expect R-02@2 --status open --clear-relation duplicate_of --text '关系方向反了，本单才是正主'
@@ -185,14 +190,16 @@ cairn record R-01 --expect R-01@2 --snapshot before-scan
 cairn record R-01 --expect R-01@3 --snapshot
 cairn brief R-01 --since before-scan
 cairn brief R-01 --at before-scan
-cairn record R-01 --expect R-01@3 --tag needs-recheck --on R-01@2 --chain
-cairn record R-01 --expect R-01@4 --tag needs-recheck --on R-01@1
-cairn record R-01 --expect R-01@5 --undo '<整链打标返回的操作 ID>' --reason '撤回此次批量选择'
+cairn record R-01 --expect R-01@4 --tag needs-recheck --on R-01@2 --chain
+cairn record R-01 --expect R-01@5 --tag needs-recheck --on R-01@1
+cairn record R-01 --expect R-01@6 --undo R-01@5 --reason '撤回此次批量选择'
 ```
 
 `--snapshot` 保存当时的记录引用和 SHA-256，散列按 LF 计算。省略名称时自动命名为 `auto-<日期>-v<版本>` 并打印出来（MCP 传 `snapshot=true`）。`brief` 默认比较最新快照，汇总此后登记的目标、判断、反例、对象映射、关系、验收、价值与下一步变化。`--at` 读快照当时的视图。
 
-为了让快照真正被用上：自上次快照（或建单）起累计 5 条以上记录时，`brief` 顶部会提示保存；没有快照时末尾给出带当前版本的保存命令；`record --status paused/closed` 写入后也会提示随手保存快照。
+快照会保存重复、取代和阻塞关系所指向的工单在保存时的状态。旧快照缺少这一信息时，`brief --at` 显示“快照未记录状态”。查看实时状态用 `brief <Issue ID>`。
+
+自上次快照或建单起累计 5 条记录后，`brief` 顶部会提示保存快照。尚无快照时，末尾会给出带当前版本的保存命令。`record --status paused/closed` 写入后也会提示保存快照。
 
 `brief` 保持一页纸：当前判断和下一步只显示最新 1 条，反例、弯路各 3 条，对象映射 2 条，其他目标 3 条；被折叠的条数会写明，并提示用 `find <关键词> --issue <ID>` 或 `--at <快照>` 翻历史。状态说明超过 20 行时截断，并给出记录文件路径。
 
@@ -205,9 +212,13 @@ cairn --root D:/path/to/project web --port 8765
 
 浏览器打开 `http://127.0.0.1:8765`。WebUI 使用同一份 `research/`，提供工单筛选、交接简报、修订历史、已固定的证据片段及 SHA‑256。引用链从左向右连接明确登记的 `refs`，跨单边用虚线表示，点节点可跳到对应工单的具体修订。「本单与近邻」显示和当前 Issue 直接相连的关系，「所选记录的下游」显示该修订在整个项目里的下游链。
 
-归档和恢复从 WebUI 的工单详情操作。归档会追加一条带版本检查的记录，把工单移出 CLI、MCP 和 WebUI 的常规列表；在 WebUI 的归档列表里可以查看历史并恢复。WebUI 固定监听本机地址，无需额外安装依赖。
+归档和恢复从 WebUI 的工单详情操作。归档会追加一条带版本检查的记录，把工单移出 CLI、MCP 和 WebUI 的常规列表。归档期间仍可查看历史记录和提示词。要追加记录、保存提示词或标记就绪和派发，请先在 WebUI 的归档列表里恢复工单。WebUI 固定监听本机地址，无需额外安装依赖。
 
 ## 本地 MCP
+
+每个项目第一次调用时启动独立子进程，后续请求复用到服务退出。同项目请求依次执行，不同项目可并行。30 秒超时包含排队时间。正在执行的命令超时后会终止对应进程，下次调用重新启动，不自动重试写入。写入超时请先查看最新记录或派发状态。
+
+查询列表、队列、反向关系或检查重复标题时，MCP 会复用内存中的工单摘要，最多缓存 2,048 个版本。每次仍会枚举记录文件，按文件名、大小和时间戳识别改动。直接读取工单和快照校验始终读取 Markdown。若用外部工具原地替换内容并保留全部文件元数据，可重启 MCP 清空缓存。单独执行的 CLI 命令之间不共享缓存。
 
 在仓库目录安装 MCP 依赖和命令。
 

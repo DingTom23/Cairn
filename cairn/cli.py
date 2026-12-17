@@ -132,7 +132,7 @@ def build_parser(*, default_root=ROOT) -> argparse.ArgumentParser:
     write.add_argument("--prefix", type=nonempty, help="配合 --create 自动取号的前缀，例如 UPX0（默认 R）")
     write.add_argument("--force", action="store_true", help="配合 --create 强制忽略重复标题警告")
     write.add_argument("--status", choices=STATUSES, help="设置 Issue 状态")
-    write.add_argument("--expect", type=nonempty, help="仅在 Issue 仍为此版本时提交（修改已有 Issue 必填）")
+    write.add_argument("--expect", type=nonempty, help="修改已有 Issue 必填 ISSUE@版本，可省略前面的 Issue ID")
     write.add_argument("--feedback-for", type=nonempty, help="为此 Issue 创建反馈工单，可省略 F-* ID")
     write.add_argument("--target", type=nonempty, help="该条记录的具体样本或构建身份")
     write.add_argument("--build", type=nonempty, help="对应 --target 或当前目标的构建 ID，与资产 applies_to 精确匹配")

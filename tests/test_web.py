@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import urlencode
 import unittest
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -66,16 +67,29 @@ class CairnWebTests(unittest.TestCase):
         self.assertLess(graph.index('data-node="R-01@1"'), graph.index('data-node="R-02@1"'))
         self.assertIn('href="/issue/R-01?rev=R-01%401&amp;downstream=1#graph"', graph)
 
-        status, consumer = self.request("/issue/R-01?rev=R-01%401")
+        with patch("cairn.views.read_issue", side_effect=AssertionError("重复读取已加载的工单")):
+            status, consumer = self.request("/issue/R-01?rev=R-01%401")
         self.assertEqual(status, 200)
         self.assertIn('href="/issue/R-09?rev=R-09%401#record"><code>R-09@1</code>', consumer)
         self.assertIn('href="/issue/R-09?rev=R-09%402#record"><code>R-09@2</code>', consumer)
         self.assertIn("同范围判断有更新", consumer)
 
+    def test_broken_sibling_does_not_hide_healthy_issues(self):
+        self.cli("record", "--create", "--title", "正常工单")
+        bad = self.root / "research/R-02/000001.md"
+        bad.parent.mkdir()
+        bad.write_bytes(b"\xff")
+        status, html = self.request("/issue/R-01")
+        self.assertEqual(status, 200)
+        self.assertIn("跳过 R-02", html)
+        self.assertIn("正常工单", html)
+        self.assertEqual(self.request("/issue/R-02")[0], 400)
+
     def test_issue_graph_and_archive_lifecycle(self):
         self.cli("record", "R-01", "--create", "--title", "入口 <script>", "--text", "原始记录")
         self.cli("record", "R-01", "--expect", "R-01@1", "--ref", "R-01@1", "--text", "下游记录")
         self.cli("record", "R-01", "--expect", "R-01@2", "--snapshot", "before-archive")
+        self.cli("prompt", "R-01", "--save", "--expect", "R-01@3")
         issue_dir = self.root / "research" / "R-01"
         original = {path: path.read_bytes() for path in issue_dir.glob("*.md")}
         status, html = self.request("/issue/R-01?rev=R-01%401&downstream=1")
@@ -92,7 +106,11 @@ class CairnWebTests(unittest.TestCase):
         self.assertNotIn("R-01", self.cli("list"))
         self.assertIn("已归档", self.cli("record", "R-01", "--expect", "R-01@4", "--text", "修改", code=1))
         self.assertIn("快照", self.cli("brief", "R-01", "--at", "before-archive"))
+        self.assertIn("提示词版本 1", self.cli("prompt", "R-01"))
+        self.assertIn("已归档", self.cli("prompt", "R-01", "--save", "--expect", "R-01@4", code=1))
+        self.assertIn("已归档", self.cli("mark-prompt", "PROMPT-R-01@1", "ready", code=1))
 
         self.assertEqual(self.request(path, {"csrf": "test-token", "expect": "R-01@4", "action": "restore"})[0], 303)
         self.assertIn("R-01 [open]", self.cli("list"))
+        self.assertIn("ready", self.cli("mark-prompt", "PROMPT-R-01@1", "ready"))
         self.assertEqual({path: path.read_bytes() for path in original}, original)
